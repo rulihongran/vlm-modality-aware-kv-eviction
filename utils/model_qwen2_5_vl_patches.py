@@ -1,3 +1,5 @@
+from utils.kv_attention import compressed_attention_mask
+
 import torch
 import torch.nn as nn
 from typing import Callable, Optional
@@ -61,6 +63,14 @@ def qwen2_5_vl_attn_forward(
     if past_key_values is not None:
         cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}  # Specific to RoPE models
         key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx, cache_kwargs)
+
+    padding_mask = kwargs.pop("kv_attention_mask", None)
+    compressed_mask = compressed_attention_mask(
+        past_key_values, self.layer_idx, query_states, cache_position, padding_mask,
+        sliding_window=getattr(self, "sliding_window", None),
+    )
+    if compressed_mask is not None:
+        attention_mask = compressed_mask
 
     attention_interface: Callable = eager_attention_forward_with_dynamic_mask
     if self.config._attn_implementation != "eager":

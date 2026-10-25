@@ -1,3 +1,5 @@
+from utils.kv_attention import compressed_attention_mask
+
 from typing import Callable, Optional
 
 import torch
@@ -64,6 +66,14 @@ def qwen2_attention_forward(
     if past_key_values is not None:
         cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
         key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx, cache_kwargs)
+
+    padding_mask = kwargs.pop("kv_attention_mask", None)
+    compressed_mask = compressed_attention_mask(
+        past_key_values, self.layer_idx, query_states, cache_position, padding_mask,
+        sliding_window=getattr(self, "sliding_window", None),
+    )
+    if compressed_mask is not None:
+        attention_mask = compressed_mask
 
     attention_interface: Callable = eager_attention_forward_with_dynamic_mask
     if self.config._attn_implementation != "eager":
@@ -171,7 +181,7 @@ def qwen2_model_forward(
         and inputs_embeds.shape[1] > 1
         and getattr(self.config, "_attn_implementation", None) == "eager"
     ):
-        online_prefill = kv_cache_criteria.begin_online_prefill(kv_input_ids)
+        online_prefill = kv_cache_criteria.begin_online_prefill(kv_input_ids, kwargs.get("kv_attention_mask"))
 
     attentions = ()
     hidden_states = inputs_embeds
@@ -211,3 +221,5 @@ def patch_qwen2():
     Qwen2Attention.forward = qwen2_attention_forward
     Qwen2DecoderLayer.forward = qwen2_decoder_layer_forward
     Qwen2Model.forward = qwen2_model_forward
+
+    Qwen2Model.supports_kv_online_prefill = True

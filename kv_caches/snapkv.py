@@ -1,3 +1,4 @@
+import torch
 import torch.nn.functional as F
 
 from .base import BaseKVCache
@@ -20,9 +21,13 @@ class SnapKVCache(BaseKVCache):
         self.kernel_size = kernel_size
         self.pooling = pooling
 
-    def prefill_scores(self, attn):
+    def prefill_scores(self, attn, query_mask=None):
         bsz, num_heads, seq_len, _ = attn.shape
-        scores = attn[..., -self.window_size :, :].sum(dim=-2)
+        observation = attn[..., -self.window_size :, :]
+        if query_mask is None:
+            scores = observation.sum(dim=-2)
+        else:
+            scores = torch.einsum("bhqk,bq->bhk", observation, query_mask[..., -self.window_size :])
         pool = F.avg_pool1d if self.pooling == "avgpool" else F.max_pool1d
         scores = pool(scores.view(bsz * num_heads, 1, seq_len), self.kernel_size, stride=1, padding=self.kernel_size // 2)
         return scores.view(bsz, num_heads, seq_len)

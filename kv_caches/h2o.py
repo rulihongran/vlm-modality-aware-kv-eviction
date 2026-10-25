@@ -1,3 +1,5 @@
+import torch
+
 from .base import BaseKVCache
 
 
@@ -12,8 +14,10 @@ class H2OCache(BaseKVCache):
         super().__init__(**kwargs)
         self.recent_ratio = recent_ratio
 
-    def prefill_scores(self, attn):
-        return attn.sum(dim=-2)
+    def prefill_scores(self, attn, query_mask=None):
+        if query_mask is None:
+            return attn.sum(dim=-2)
+        return torch.einsum("bhqk,bq->bhk", attn, query_mask)
 
     def update_scores(self, scores, attn):
         return scores + self._group_heads(attn.sum(dim=-2), scores.shape[1])

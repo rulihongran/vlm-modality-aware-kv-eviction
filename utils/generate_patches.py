@@ -94,18 +94,32 @@ def _sample(
         is_prefill = True
 
     kv_cache_criteria = get_kv_cache(os.environ.get("KV_CACHE_TYPE", None), prune_ratio=float(os.environ.get("PRUNE_RATIO", 0.9)))
+    # Online reduction is available only in the patched text models. In particular,
+    # Qwen2.5-VL still needs the ordinary attention output path.
+    online_prefill = (
+        getattr(kv_cache_criteria, "supports_online_prefill", False)
+        and cur_len > 1
+        and not output_attentions
+        and self.config._attn_implementation == "eager"
+        and any(getattr(module, "supports_kv_online_prefill", False) for module in self.modules())
+    )
 
     num_generated_tokens = 0
     max_generated_tokens = int(os.environ.get("MAX_GENERATED_TOKENS", "10000"))
     while self._has_unfinished_sequences(this_peer_finished, synced_gpus, device=input_ids.device):
         # prepare model inputs
         model_inputs = self.prepare_inputs_for_generation(input_ids, **model_kwargs)
+        kv_attention_mask = model_kwargs.get("attention_mask")
+        if kv_cache_criteria is not None:
+            model_inputs["kv_attention_mask"] = kv_attention_mask
 
         if is_prefill:
-            if getattr(kv_cache_criteria, "supports_online_prefill", False):
+            if online_prefill:
                 model_inputs["kv_cache_criteria"] = kv_cache_criteria
                 model_inputs["kv_input_ids"] = input_ids
-            outputs = self(**model_inputs, return_dict=True, output_attentions=True)
+            # False prevents outer Transformers decorators from capturing every
+            # full attention tensor; patched layers reduce them directly instead.
+            outputs = self(**model_inputs, return_dict=True, output_attentions=not online_prefill)
             is_prefill = False
             num_of_token = cur_len
         else:
@@ -132,6 +146,7 @@ def _sample(
                 num_of_token,
                 attentions,
                 input_ids,
+                attention_mask=kv_attention_mask,
             )
             model_kwargs["past_key_values"] = past_key_values
             torch.cuda.empty_cache()

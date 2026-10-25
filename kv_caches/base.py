@@ -13,7 +13,7 @@ class BaseKVCache:
     under a budget of int(num_of_token * (1 - ratio)) tokens, where `ratio` is the evicted fraction.
 
     Subclasses define how tokens are scored:
-        prefill_scores(attn)        attn [B, Hq, N, N] -> [B, Hq, N] (or None for no scores)
+        prefill_scores(attn, mask)  attn [B, Hq, N, N] -> [B, Hq, N] (or None for no scores)
         update_scores(scores, attn) decode step; attn [B, Hq, 1, n] -> new scores [B, Hkv, n]
         new_token_score             initial score of a freshly generated token
         recent_window(budget)       size of the always-kept recent window
@@ -32,12 +32,14 @@ class BaseKVCache:
         self.prefilled = False
         self.scores = [None] * layer_num  # [B, Hkv, n] float32, aligned with the cache
         self.token_pos = [None] * layer_num  # [B, Hkv, n] original position of each cached token
+        self.token_valid = [None] * layer_num  # padding validity, aligned with each KV head
         self.is_visual = None  # [B, N_prompt] bool over original prompt positions
         self._online_scores = None
+        self._online_query_mask = None
 
     # ---------------------------------------------------------------- subclass hooks
 
-    def prefill_scores(self, attn):
+    def prefill_scores(self, attn, query_mask=None):
         return None
 
     def update_scores(self, scores, attn):
@@ -49,14 +51,15 @@ class BaseKVCache:
     # ---------------------------------------------------------------- online prefill hooks
     # Called from the patched model forward so full N x N attention maps are reduced layer by layer.
 
-    def begin_online_prefill(self, input_ids):
+    def begin_online_prefill(self, input_ids, attention_mask=None):
         self._online_scores = [None] * self.layer_num
+        self._online_query_mask = attention_mask
         return True
 
     def collect_online_prefill_attention(self, layer_idx, attention):
         if self._online_scores is None or attention is None:
             return
-        self._online_scores[layer_idx] = self._reduce_prefill(attention)
+        self._online_scores[layer_idx] = self._reduce_prefill(attention, self._online_query_mask)
 
     def finish_online_prefill(self):
         return {"online_prefill": True}
@@ -69,16 +72,16 @@ class BaseKVCache:
 
     # ---------------------------------------------------------------- main entry
 
-    def __call__(self, past_key_values, num_of_token=None, attentions=None, input_ids=None):
+    def __call__(self, past_key_values, num_of_token=None, attentions=None, input_ids=None, attention_mask=None):
         if past_key_values is None:
             return None
         budget = max(int(num_of_token * (1 - self.ratio) + 1e-6), 1)  # epsilon guards float error, e.g. 120 * 0.1
         if not self.prefilled:
             self.prefilled = True
-            return self._prefill(past_key_values, budget, attentions, input_ids)
-        return self._decode(past_key_values, budget, num_of_token, attentions)
+            return self._prefill(past_key_values, budget, attentions, input_ids, attention_mask)
+        return self._decode(past_key_values, budget, num_of_token, attentions, attention_mask)
 
-    def _prefill(self, past_key_values, budget, attentions, input_ids):
+    def _prefill(self, past_key_values, budget, attentions, input_ids, attention_mask=None):
         if input_ids is not None:
             self.is_visual = input_ids == self.image_token_id
 
@@ -86,10 +89,11 @@ class BaseKVCache:
         if online:
             reduced = self._online_scores
             self._online_scores = None
+            self._online_query_mask = None
         elif attentions is None:
             reduced = [None] * self.layer_num
         else:
-            reduced = [self._reduce_prefill(a) if a is not None else None for a in attentions]
+            reduced = [self._reduce_prefill(a, attention_mask) if a is not None else None for a in attentions]
 
         new_cache = []
         for idx, (k, v) in enumerate(past_key_values):
@@ -99,10 +103,11 @@ class BaseKVCache:
             else:
                 self.scores[idx] = self._group_heads(reduced[idx], num_kv_heads).to(k.device)
             self.token_pos[idx] = torch.arange(seq_len, device=k.device).expand(bsz, num_kv_heads, -1)
+            self.token_valid[idx] = self._valid_at_positions(attention_mask, self.token_pos[idx])
             new_cache.append(self._evict(idx, k, v, budget))
-        return DynamicCache(new_cache)
+        return self._cache_with_metadata(new_cache)
 
-    def _decode(self, past_key_values, budget, num_of_token, attentions):
+    def _decode(self, past_key_values, budget, num_of_token, attentions, attention_mask=None):
         new_cache = []
         for idx, (k, v) in enumerate(past_key_values):
             bsz, num_kv_heads, seq_len, _ = k.shape
@@ -111,16 +116,36 @@ class BaseKVCache:
             new_pos = torch.arange(num_of_token - num_new, num_of_token, device=k.device).expand(bsz, num_kv_heads, -1)
             self.scores[idx] = torch.cat([self.scores[idx], new_scores], dim=-1)
             self.token_pos[idx] = torch.cat([self.token_pos[idx], new_pos], dim=-1)
+            self.token_valid[idx] = torch.cat(
+                [self.token_valid[idx], self._valid_at_positions(attention_mask, new_pos)], dim=-1
+            )
             if attentions is not None and attentions[idx] is not None:
                 attn = attentions[idx].float()
                 self.scores[idx] = self.update_scores(self.scores[idx], attn)
             new_cache.append(self._evict(idx, k, v, budget))
-        return DynamicCache(new_cache)
+        return self._cache_with_metadata(new_cache)
+
+    @staticmethod
+    def _valid_at_positions(attention_mask, positions):
+        if attention_mask is None:
+            return torch.ones_like(positions, dtype=torch.bool)
+        if attention_mask.ndim != 2:
+            raise ValueError("KV eviction requires the original 2D padding mask")
+        mask = attention_mask.to(device=positions.device, dtype=torch.bool)
+        return mask[:, None, :].expand(-1, positions.shape[1], -1).gather(-1, positions)
+
+    def _cache_with_metadata(self, layers):
+        cache = DynamicCache(layers)
+        cache.kv_token_pos = list(self.token_pos)
+        cache.kv_token_valid = list(self.token_valid)
+        return cache
 
     # ---------------------------------------------------------------- helpers
 
-    def _reduce_prefill(self, attention):
-        scores = self.prefill_scores(attention.float())
+    def _reduce_prefill(self, attention, query_mask=None):
+        if query_mask is not None:
+            query_mask = query_mask.to(device=attention.device, dtype=torch.float32)
+        scores = self.prefill_scores(attention.float(), query_mask)
         return None if scores is None else scores.to(torch.float32)
 
     @staticmethod
@@ -131,31 +156,42 @@ class BaseKVCache:
             return scores
         return scores.view(bsz, num_kv_heads, num_q_heads // num_kv_heads, *scores.shape[2:]).mean(2)
 
-    def _select(self, scores, budget):
+    def _select(self, scores, budget, valid=None):
         """Indices to keep, [B, Hkv, budget] sorted ascending."""
         bsz, num_kv_heads, seq_len = scores.shape
         device = scores.device
-        num_sink = min(self.start_size, budget)
-        num_recent = min(self.recent_window(budget), budget - num_sink)
-        num_heavy = budget - num_sink - num_recent
+        # Reserve a recent slot even when sinks would otherwise consume the budget.
+        num_sink = min(self.start_size, max(budget - 1, 0))
+        num_recent = min(max(self.recent_window(budget), 1), budget - num_sink)
+        if valid is None:
+            valid = torch.ones_like(scores, dtype=torch.bool)
+        sink = valid & (valid.long().cumsum(-1) <= num_sink)
+        recent_rank = valid.flip(-1).long().cumsum(-1).flip(-1)
+        selected = sink | (valid & (recent_rank <= num_recent))
 
-        sink = torch.arange(num_sink, device=device).expand(bsz, num_kv_heads, -1)
-        recent = torch.arange(seq_len - num_recent, seq_len, device=device).expand(bsz, num_kv_heads, -1)
-        parts = [sink]
-        if num_heavy > 0:
-            middle = scores[..., num_sink : seq_len - num_recent]
-            if not self.head_wise:
-                middle = middle.mean(1, keepdim=True).expand(-1, num_kv_heads, -1)
-            parts.append(middle.topk(num_heavy, dim=-1).indices + num_sink)
-        parts.append(recent)
-        return torch.cat(parts, dim=-1).sort(dim=-1).values
+        if budget > num_sink + num_recent:
+            ranking = scores if self.head_wise else scores.mean(1, keepdim=True).expand_as(scores)
+            candidates = valid & ~selected
+            order = ranking.masked_fill(~candidates, -float("inf")).argsort(dim=-1, descending=True, stable=True)
+            ordered_valid = candidates.gather(-1, order)
+            remaining = budget - selected.sum(-1, keepdim=True)
+            heavy = ordered_valid & (ordered_valid.long().cumsum(-1) <= remaining)
+            selected = selected | torch.zeros_like(selected).scatter(-1, order, heavy)
+        # Rectangular batches may have fewer valid tokens than budget. Retain masked
+        # padding only as filler, after every valid candidate has been considered.
+        padding = ~valid
+        remaining = budget - selected.sum(-1, keepdim=True)
+        selected |= padding & (padding.long().cumsum(-1) <= remaining)
+        indices = torch.arange(seq_len, device=device).expand(bsz, num_kv_heads, -1)
+        return indices.masked_fill(~selected, seq_len).topk(budget, largest=False, sorted=True).values
 
     def _evict(self, idx, k, v, budget):
         if k.shape[-2] <= budget:
             return [k, v]
-        keep = self._select(self.scores[idx], budget)
+        keep = self._select(self.scores[idx], budget, self.token_valid[idx])
         self.scores[idx] = self.scores[idx].gather(-1, keep)
         self.token_pos[idx] = self.token_pos[idx].gather(-1, keep)
+        self.token_valid[idx] = self.token_valid[idx].gather(-1, keep)
         gather_idx = keep.unsqueeze(-1).expand(-1, -1, -1, k.shape[-1])
         return [k.gather(-2, gather_idx), v.gather(-2, gather_idx)]
 
