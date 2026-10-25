@@ -9,7 +9,7 @@ from typing import Callable, Optional, Union
 if os.environ.get("MODEL_TYPE", None) is not None:
     from kv_caches import get_kv_cache
 else:
-    def get_kv_cache(x, y):
+    def get_kv_cache(*args, **kwargs):
         return None
 
 import torch
@@ -104,7 +104,7 @@ def _sample(
         if is_prefill:
             if getattr(kv_cache_criteria, "supports_online_prefill", False):
                 model_inputs["kv_cache_criteria"] = kv_cache_criteria
-                model_inputs["tgv_kv_input_ids"] = input_ids
+                model_inputs["kv_input_ids"] = input_ids
             outputs = self(**model_inputs, return_dict=True, output_attentions=True)
             is_prefill = False
             num_of_token = cur_len
@@ -120,24 +120,21 @@ def _sample(
             is_encoder_decoder=self.config.is_encoder_decoder,
         )
 
+        # Errors are not swallowed: silently falling back to the full cache would inflate eviction results.
         if kv_cache_criteria is not None:
-            try:
-                attentions = outputs.attentions
-                if hasattr(kv_cache_criteria, "pop_pending_attentions"):
-                    pending_attentions = kv_cache_criteria.pop_pending_attentions()
-                    if pending_attentions is not None:
-                        attentions = pending_attentions
-                past_key_values = kv_cache_criteria(
-                    outputs.past_key_values,
-                    num_of_token,
-                    attentions,
-                    input_ids,
-                )
-                model_kwargs["past_key_values"] = past_key_values
-                torch.cuda.empty_cache()
-            except Exception as e:
-                print("Error in applying kv_cache_criteria:", e)
-                pass
+            attentions = outputs.attentions
+            if hasattr(kv_cache_criteria, "pop_pending_attentions"):
+                pending_attentions = kv_cache_criteria.pop_pending_attentions()
+                if pending_attentions is not None:
+                    attentions = pending_attentions
+            past_key_values = kv_cache_criteria(
+                outputs.past_key_values,
+                num_of_token,
+                attentions,
+                input_ids,
+            )
+            model_kwargs["past_key_values"] = past_key_values
+            torch.cuda.empty_cache()
 
         if synced_gpus and this_peer_finished:
             continue

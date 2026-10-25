@@ -6,7 +6,9 @@ export HF_HUB_OFFLINE=1
 export MAX_GENERATED_TOKENS=64
 ckpt=/root/share/llava-onevision-qwen2-0.5b-ov-hf
 
-export KV_CACHE_TYPE=tgv_kv
+for method in streamingllm h2o snapkv
+do
+export KV_CACHE_TYPE=$method
   for ratio in 0.5 0.8 0.9 0.95
   do
   export PRUNE_RATIO=$ratio
@@ -17,3 +19,4 @@ export KV_CACHE_TYPE=tgv_kv
       --tasks "chartqa,textvqa_val,docvqa_val,vizwiz_vqa_val" --batch_size 1 --log_samples \
       --log_samples_suffix reproduce --output_path ./logs/
   done
+done

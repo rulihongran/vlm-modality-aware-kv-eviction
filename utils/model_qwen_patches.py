@@ -142,7 +142,7 @@ def qwen3_vl_text_model_forward(
     **kwargs,
 ):
     kv_cache_criteria = kwargs.pop("kv_cache_criteria", None)
-    tgv_kv_input_ids = kwargs.pop("tgv_kv_input_ids", input_ids)
+    kv_input_ids = kwargs.pop("kv_input_ids", input_ids)
 
     if (input_ids is None) ^ (inputs_embeds is not None):
         raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
@@ -176,7 +176,7 @@ def qwen3_vl_text_model_forward(
         and inputs_embeds.shape[1] > 1
         and getattr(self.config, "_attn_implementation", None) == "eager"
     ):
-        online_prefill = kv_cache_criteria.begin_online_prefill(tgv_kv_input_ids)
+        online_prefill = kv_cache_criteria.begin_online_prefill(kv_input_ids)
 
     attentions = ()
 

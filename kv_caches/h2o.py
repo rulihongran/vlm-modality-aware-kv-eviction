@@ -1,0 +1,22 @@
+from .base import BaseKVCache
+
+
+class H2OCache(BaseKVCache):
+    """H2O (Zhang et al., 2023): heavy hitters by accumulated attention + a recent window.
+
+    Each KV head keeps the tokens with the largest attention accumulated over all queries seen so far
+    (prefill queries, then every decode query). `recent_ratio` of the budget goes to the recent window.
+    """
+
+    def __init__(self, recent_ratio=0.5, **kwargs):
+        super().__init__(**kwargs)
+        self.recent_ratio = recent_ratio
+
+    def prefill_scores(self, attn):
+        return attn.sum(dim=-2)
+
+    def update_scores(self, scores, attn):
+        return scores + self._group_heads(attn.sum(dim=-2), scores.shape[1])
+
+    def recent_window(self, budget):
+        return int(budget * self.recent_ratio)

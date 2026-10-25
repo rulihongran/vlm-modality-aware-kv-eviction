@@ -5,7 +5,9 @@ export MODEL_TYPE=llava-7B
 export MAX_GENERATED_TOKENS=32
 ckpt=/root/share/llava-1.5-7b-hf
 
-export KV_CACHE_TYPE=tgv_kv
+for method in streamingllm h2o snapkv
+do
+export KV_CACHE_TYPE=$method
 for ratio in 0.95 0.9 0.8 0.5
 do
     export PRUNE_RATIO=$ratio
@@ -15,4 +17,5 @@ do
         --model_args "pretrained=$ckpt,attn_implementation=eager,device_map=cuda" \
         --tasks "chartqa,textvqa_val,docvqa_val,vizwiz_vqa_val" --batch_size 1 --log_samples \
         --log_samples_suffix reproduce --output_path ./logs/
+done
 done

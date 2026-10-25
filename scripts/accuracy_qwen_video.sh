@@ -10,7 +10,9 @@ export HF_HUB_OFFLINE=1
 
 ckpt=/root/autodl-tmp/weights/Qwen3-VL-4B-Instruct
 
-export KV_CACHE_TYPE=tgv_kv
+for method in streamingllm h2o snapkv
+do
+export KV_CACHE_TYPE=$method
   for ratio in 0.5 0.8 0.9
   do
   export PRUNE_RATIO=$ratio
@@ -21,3 +23,4 @@ export KV_CACHE_TYPE=tgv_kv
       --tasks "videott_no_leading_oe" --batch_size 1 --log_samples \
       --log_samples_suffix reproduce --output_path ./logs/
   done
+done

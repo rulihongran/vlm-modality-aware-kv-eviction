@@ -2,63 +2,62 @@ import os
 
 from colorama import Fore, Style
 
-from .tgv_kv import TGVKVCache
+from .base import BaseKVCache
+from .h2o import H2OCache
+from .snapkv import SnapKVCache
+from .streaming_llm import StreamingLLMCache
+
+METHODS = {
+    "streamingllm": StreamingLLMCache,
+    "h2o": H2OCache,
+    "snapkv": SnapKVCache,
+}
+
+# model type -> (image_token_id, layer_num)
+MODEL_CONFIGS = {
+    "llava-7B": (32000, 32),
+    "qwen-8B": (151655, 36),
+    "qwen-4B": (151655, 36),
+    "qwen-8B-video": (151656, 36),
+    "qwen-4B-video": (151656, 36),
+    "llava-ov-0.5B": (151646, 24),
+    "qwen2_5_vl_7B": (151655, 28),
+    "qwen2_5_vl_3B": (151655, 36),
+}
 
 
-def get_kv_cache(
-    method="tgv_kv",
-    start_size=4,
-    recent_size=2047,
-    k_seq_dim=2,
-    v_seq_dim=2,
-    prune_ratio=0.2,
-    layer_num=36,
-    model_name="llava-v1.5-7b",
-):
+def _method_kwargs(method):
+    """Method hyperparameters, overridable through environment variables."""
+    kwargs = {"start_size": int(os.environ.get("START_SIZE", 4))}
+    if method == "h2o":
+        kwargs["recent_ratio"] = float(os.environ.get("H2O_RECENT_RATIO", 0.5))
+    elif method == "snapkv":
+        kwargs["window_size"] = int(os.environ.get("SNAPKV_WINDOW", 32))
+        kwargs["kernel_size"] = int(os.environ.get("SNAPKV_KERNEL", 7))
+        kwargs["pooling"] = os.environ.get("SNAPKV_POOLING", "avgpool")
+    return kwargs
+
+
+def get_kv_cache(method=None, prune_ratio=0.9):
+    """Build the eviction method selected by KV_CACHE_TYPE. `prune_ratio` is the fraction of KV evicted."""
     first_call = not hasattr(get_kv_cache, "_printed")
     if first_call:
         setattr(get_kv_cache, "_printed", True)
 
-    if method is None or method.lower() == "none":
+    if method is None or method.lower() in ("none", "full"):
         if first_call:
             print(f"{Fore.RED}!!! No caching method is used. !!!{Style.RESET_ALL}")
         return None
     method = method.lower()
-
-    if method not in ("tgv_kv", "tgv-kv", "tgvkv"):
-        raise ValueError(f"Unsupported KV cache method: {method}. Only TGV-KV is available.")
+    if method not in METHODS:
+        raise ValueError(f"Unsupported KV cache method: {method}. Available: {', '.join(METHODS)}")
 
     model_type = os.environ.get("MODEL_TYPE", None)
-    if model_type == "llava-7B":
-        image_token_id = 32000
-        layer_num = 32
-    elif model_type == "qwen-8B" or model_type == "qwen-4B":
-        image_token_id = 151655
-        layer_num = 36
-    elif model_type == "qwen-8B-video" or model_type == "qwen-4B-video":
-        image_token_id = 151656
-        layer_num = 36
-    elif model_type == "llava-ov-0.5B":
-        image_token_id = 151646
-        layer_num = 24
-    elif model_type == "qwen2_5_vl_7B":
-        image_token_id = 151655
-        layer_num = 28
-    elif model_type == "qwen2_5_vl_3B":
-        image_token_id = 151655
-        layer_num = 36
-    else:
-        raise NotImplementedError("Not supported model! Please manually set image_token_id and layer_num.")
+    if model_type not in MODEL_CONFIGS:
+        raise NotImplementedError(f"Unsupported MODEL_TYPE {model_type}. Add its image_token_id and layer_num to MODEL_CONFIGS.")
+    image_token_id, layer_num = MODEL_CONFIGS[model_type]
 
-    if method in ("tgv_kv", "tgv-kv", "tgvkv"):
-        if first_call:
-            print(f"{Fore.GREEN}+++ Using TGV-KV Cache +++{Style.RESET_ALL}")
-        return TGVKVCache(
-            image_token_id=image_token_id,
-            start_size=start_size,
-            recent_size=recent_size,
-            k_seq_dim=k_seq_dim,
-            v_seq_dim=v_seq_dim,
-            ratio=prune_ratio,
-            layer_num=layer_num,
-        )
+    kwargs = _method_kwargs(method)
+    if first_call:
+        print(f"{Fore.GREEN}+++ Using {method} KV cache, prune_ratio={prune_ratio}, {kwargs} +++{Style.RESET_ALL}")
+    return METHODS[method](layer_num=layer_num, image_token_id=image_token_id, ratio=prune_ratio, **kwargs)
