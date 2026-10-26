@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# PSC Bridges-2. Submit from the repository root; the job creates/activates .venv:
+# PSC Bridges-2. Submit from the repository root; the job creates/activates .venv-py312-h100:
 #   CKPT=/path/to/Qwen3-VL-8B-Instruct sbatch -A YOUR_CHARGE_ID scripts/accuracy_qwen.slurm
 # For 4B, also export MODEL_TYPE=qwen-4B and set CKPT to the 4B checkpoint.
 # Optional: export PROJECT_DIR if submitting from outside the repository.
 # Optional: export VENV_DIR=/path/to/venv to use a different virtual environment.
-# Optional: export VENV_PYTHON=python3.11 to select Python when creating the venv.
+# Requires uv on PATH (or installed at ~/.local/bin/uv).
+# Uses Python 3.12; uv downloads it if necessary when creating the venv.
 # First-time setup downloads and installs dependencies on the compute node.
 #SBATCH --job-name=qwen-baselines
 #SBATCH --partition=GPU-shared
@@ -20,6 +21,10 @@
 
 set -euo pipefail
 
+# PyTorch 2.8 provides CUDA 12.6 wheels; the HW2 CUDA 12.4 recipe uses
+# different dependencies. Keep the toolkit and selected wheel explicit.
+module load cuda/12.6.1
+
 project_dir="${PROJECT_DIR:-${SLURM_SUBMIT_DIR:?Submit with sbatch}}"
 cd "$project_dir"
 if [[ ! -f scripts/accuracy_qwen.sh || ! -d kv_caches ]]; then
@@ -27,13 +32,32 @@ if [[ ! -f scripts/accuracy_qwen.sh || ! -d kv_caches ]]; then
   exit 1
 fi
 
-venv_dir="${VENV_DIR:-$project_dir/.venv}"
+venv_dir="${VENV_DIR:-$project_dir/.venv-py312-h100}"
 setup_pending="$venv_dir/.qwen-baseline-setup-pending"
 if [[ ! -f "$venv_dir/bin/activate" || ! -x "$venv_dir/bin/python" ]]; then
-  echo "Creating venv at $venv_dir"
-  "${VENV_PYTHON:-python3}" -m venv "$venv_dir"
+  if command -v uv >/dev/null 2>&1; then
+    uv_bin="$(command -v uv)"
+  elif [[ -x "$HOME/.local/bin/uv" ]]; then
+    uv_bin="$HOME/.local/bin/uv"
+  else
+    echo "uv is required to create the Python 3.12 environment; install uv before submitting." >&2
+    exit 1
+  fi
+  echo "Creating Python 3.12 venv at $venv_dir"
+  "$uv_bin" venv --python 3.12 --seed "$venv_dir"
   touch "$setup_pending"
 fi
+# Never silently reuse an environment created with an older Python.
+"$venv_dir/bin/python" - <<'PY'
+import sys
+
+if sys.version_info[:2] != (3, 12):
+    raise SystemExit(
+        f"Expected Python 3.12, found {sys.version.split()[0]} at {sys.executable}. "
+        "Set VENV_DIR to a new directory so uv can create a Python 3.12 environment."
+    )
+print(f"Environment Python: {sys.version.split()[0]}", flush=True)
+PY
 source "$venv_dir/bin/activate"
 if [[ -f "$setup_pending" || ! -x "$venv_dir/bin/accelerate" ]]; then
   # Keep the marker on failure so that the next job retries incomplete setup.
@@ -41,7 +65,11 @@ if [[ -f "$setup_pending" || ! -x "$venv_dir/bin/accelerate" ]]; then
   echo "Installing baseline dependencies into $venv_dir"
   "$venv_dir/bin/python" -m pip install --upgrade pip
   "$venv_dir/bin/python" -m pip install \
+    torch==2.8.0+cu126 torchvision==0.23.0+cu126 \
+    --index-url https://download.pytorch.org/whl/cu126
+  "$venv_dir/bin/python" -m pip install \
     -r "$project_dir/requirements.txt" -e "$project_dir/lmms-eval" colorama
+  "$venv_dir/bin/python" -m pip check
   rm -f "$setup_pending"
 fi
 
@@ -65,6 +93,15 @@ import sys
 import torch
 import transformers
 import lmms_eval
+from lmms_eval.models.simple.qwen3_vl import Qwen3_VL
+
+if torch.__version__ != "2.8.0+cu126" or torch.version.cuda != "12.6":
+    raise SystemExit(
+        f"Expected torch 2.8.0+cu126 (CUDA 12.6), found {torch.__version__} "
+        f"(CUDA {torch.version.cuda}). Use a fresh VENV_DIR to reinstall dependencies."
+    )
+if transformers.__version__ != "4.57.3":
+    raise SystemExit(f"Expected transformers 4.57.3, found {transformers.__version__}")
 
 expected = int(sys.argv[1])
 visible = torch.cuda.device_count()

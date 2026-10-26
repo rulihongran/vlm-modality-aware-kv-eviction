@@ -60,11 +60,14 @@ class Qwen3_VL(lmms):
         system_prompt: Optional[str] = "You are a helpful assistant.",
         interleave_visuals: Optional[bool] = False,
         reasoning_prompt: Optional[str] = None,
+        dtype: str = "bfloat16",
         **kwargs,
     ) -> None:
         super().__init__()
         # Do not use kwargs for now
         assert kwargs == {}, f"Unexpected kwargs: {kwargs}"
+        if dtype not in ("float16", "bfloat16", "float32"):
+            raise ValueError(f"Unsupported dtype: {dtype}")
 
         # Validate attention implementation
         valid_attn_implementations = [None, "flash_attention_2", "sdpa", "eager"]
@@ -90,7 +93,7 @@ class Qwen3_VL(lmms):
 
         # Prepare model loading arguments
         model_kwargs = {
-            "dtype": "bfloat16",
+            "dtype": dtype,
             "device_map": self.device_map,
         }
 
