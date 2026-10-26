@@ -6,7 +6,7 @@ export HF_HUB_OFFLINE=1
 export MAX_GENERATED_TOKENS=64
 ckpt=/root/share/llava-onevision-qwen2-0.5b-ov-hf
 
-for method in streamingllm h2o snapkv
+for method in streamingllm h2o snapkv dual_scored
 do
 export KV_CACHE_TYPE=$method
   for ratio in 0.5 0.8 0.9 0.95

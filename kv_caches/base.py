@@ -17,11 +17,14 @@ class BaseKVCache:
         update_scores(scores, attn) decode step; attn [B, Hq, 1, n] -> new scores [B, Hkv, n]
         new_token_score             initial score of a freshly generated token
         recent_window(budget)       size of the always-kept recent window
+    Methods with extra per-token state can also override init_layer_state / decode_step /
+    _choose_heavy and list that state in `aligned_state` so it is gathered on eviction.
     """
 
     supports_online_prefill = True
     head_wise = True
     new_token_score = 0.0
+    aligned_state = ("scores", "token_pos", "token_valid")  # per-layer [B, Hkv, n] lists gathered on eviction
 
     def __init__(self, layer_num, image_token_id, ratio=0.0, start_size=4, **kwargs):
         self.layer_num = layer_num
@@ -48,10 +51,25 @@ class BaseKVCache:
     def recent_window(self, budget):
         return 0
 
+    def init_layer_state(self, idx, k, v, reduced):
+        """Prefill: build per-token state of a layer from its reduced prefill attention."""
+        bsz, num_kv_heads, seq_len, _ = k.shape
+        if reduced is None:
+            self.scores[idx] = torch.zeros(bsz, num_kv_heads, seq_len, device=k.device)
+        else:
+            self.scores[idx] = self._group_heads(reduced, num_kv_heads).to(k.device)
+
+    def decode_step(self, idx, attn):
+        """Decode: update scores after new tokens were appended. attn is None when unavailable."""
+        if attn is not None:
+            self.scores[idx] = self.update_scores(self.scores[idx], attn)
+
     # ---------------------------------------------------------------- online prefill hooks
     # Called from the patched model forward so full N x N attention maps are reduced layer by layer.
 
     def begin_online_prefill(self, input_ids, attention_mask=None):
+        if input_ids is not None:
+            self.is_visual = input_ids == self.image_token_id
         self._online_scores = [None] * self.layer_num
         self._online_query_mask = attention_mask
         return True
@@ -98,12 +116,9 @@ class BaseKVCache:
         new_cache = []
         for idx, (k, v) in enumerate(past_key_values):
             bsz, num_kv_heads, seq_len, _ = k.shape
-            if reduced[idx] is None:
-                self.scores[idx] = torch.zeros(bsz, num_kv_heads, seq_len, device=k.device)
-            else:
-                self.scores[idx] = self._group_heads(reduced[idx], num_kv_heads).to(k.device)
             self.token_pos[idx] = torch.arange(seq_len, device=k.device).expand(bsz, num_kv_heads, -1)
             self.token_valid[idx] = self._valid_at_positions(attention_mask, self.token_pos[idx])
+            self.init_layer_state(idx, k, v, reduced[idx])
             new_cache.append(self._evict(idx, k, v, budget))
         return self._cache_with_metadata(new_cache)
 
@@ -119,9 +134,8 @@ class BaseKVCache:
             self.token_valid[idx] = torch.cat(
                 [self.token_valid[idx], self._valid_at_positions(attention_mask, new_pos)], dim=-1
             )
-            if attentions is not None and attentions[idx] is not None:
-                attn = attentions[idx].float()
-                self.scores[idx] = self.update_scores(self.scores[idx], attn)
+            attn = None if attentions is None or attentions[idx] is None else attentions[idx].float()
+            self.decode_step(idx, attn)
             new_cache.append(self._evict(idx, k, v, budget))
         return self._cache_with_metadata(new_cache)
 
@@ -156,7 +170,7 @@ class BaseKVCache:
             return scores
         return scores.view(bsz, num_kv_heads, num_q_heads // num_kv_heads, *scores.shape[2:]).mean(2)
 
-    def _select(self, scores, budget, valid=None):
+    def _select(self, scores, budget, valid=None, layer_idx=None):
         """Indices to keep, [B, Hkv, budget] sorted ascending."""
         bsz, num_kv_heads, seq_len = scores.shape
         device = scores.device
@@ -172,11 +186,8 @@ class BaseKVCache:
         if budget > num_sink + num_recent:
             ranking = scores if self.head_wise else scores.mean(1, keepdim=True).expand_as(scores)
             candidates = valid & ~selected
-            order = ranking.masked_fill(~candidates, -float("inf")).argsort(dim=-1, descending=True, stable=True)
-            ordered_valid = candidates.gather(-1, order)
             remaining = budget - selected.sum(-1, keepdim=True)
-            heavy = ordered_valid & (ordered_valid.long().cumsum(-1) <= remaining)
-            selected = selected | torch.zeros_like(selected).scatter(-1, order, heavy)
+            selected = selected | self._choose_heavy(ranking, candidates, remaining, layer_idx)
         # Rectangular batches may have fewer valid tokens than budget. Retain masked
         # padding only as filler, after every valid candidate has been considered.
         padding = ~valid
@@ -185,13 +196,25 @@ class BaseKVCache:
         indices = torch.arange(seq_len, device=device).expand(bsz, num_kv_heads, -1)
         return indices.masked_fill(~selected, seq_len).topk(budget, largest=False, sorted=True).values
 
+    def _choose_heavy(self, ranking, candidates, remaining, layer_idx=None):
+        """Mask of the `remaining` highest-ranked candidates per KV head."""
+        return self._top_mask(ranking, candidates, remaining)
+
+    @staticmethod
+    def _top_mask(ranking, candidates, k):
+        """Mask of the top-k candidates by ranking; k is an int or a [B, Hkv, 1] tensor."""
+        order = ranking.masked_fill(~candidates, -float("inf")).argsort(dim=-1, descending=True, stable=True)
+        ordered_valid = candidates.gather(-1, order)
+        top = ordered_valid & (ordered_valid.long().cumsum(-1) <= k)
+        return torch.zeros_like(candidates).scatter(-1, order, top)
+
     def _evict(self, idx, k, v, budget):
         if k.shape[-2] <= budget:
             return [k, v]
-        keep = self._select(self.scores[idx], budget, self.token_valid[idx])
-        self.scores[idx] = self.scores[idx].gather(-1, keep)
-        self.token_pos[idx] = self.token_pos[idx].gather(-1, keep)
-        self.token_valid[idx] = self.token_valid[idx].gather(-1, keep)
+        keep = self._select(self.scores[idx], budget, self.token_valid[idx], layer_idx=idx)
+        for name in self.aligned_state:
+            state = getattr(self, name)
+            state[idx] = state[idx].gather(-1, keep)
         gather_idx = keep.unsqueeze(-1).expand(-1, -1, -1, k.shape[-1])
         return [k.gather(-2, gather_idx), v.gather(-2, gather_idx)]
 

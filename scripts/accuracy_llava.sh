@@ -5,7 +5,7 @@ export MODEL_TYPE=llava-7B
 export MAX_GENERATED_TOKENS=32
 ckpt=/root/share/llava-1.5-7b-hf
 
-for method in streamingllm h2o snapkv
+for method in streamingllm h2o snapkv dual_scored
 do
 export KV_CACHE_TYPE=$method
 for ratio in 0.95 0.9 0.8 0.5

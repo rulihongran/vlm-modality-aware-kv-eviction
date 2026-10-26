@@ -3,6 +3,7 @@ import os
 from colorama import Fore, Style
 
 from .base import BaseKVCache
+from .dual_scored import DualScoredKVCache
 from .h2o import H2OCache
 from .snapkv import SnapKVCache
 from .streaming_llm import StreamingLLMCache
@@ -11,6 +12,7 @@ METHODS = {
     "streamingllm": StreamingLLMCache,
     "h2o": H2OCache,
     "snapkv": SnapKVCache,
+    "dual_scored": DualScoredKVCache,
 }
 
 # model type -> (image_token_id, layer_num)
@@ -35,6 +37,21 @@ def _method_kwargs(method):
         kwargs["window_size"] = int(os.environ.get("SNAPKV_WINDOW", 32))
         kwargs["kernel_size"] = int(os.environ.get("SNAPKV_KERNEL", 7))
         kwargs["pooling"] = os.environ.get("SNAPKV_POOLING", "avgpool")
+    elif method == "dual_scored":
+        grid = os.environ.get("DS_VISUAL_GRID")  # e.g. "24x24"; square grids are inferred
+        share = os.environ.get("DS_VISUAL_SHARE", "joint")  # "joint" or a fraction of the heavy budget
+        kwargs.update(
+            cross_ratio=float(os.environ.get("DS_CROSS_RATIO", 0.5)),
+            vnorm_weight=float(os.environ.get("DS_VNORM_WEIGHT", 1.0)),
+            diversity=os.environ.get("DS_DIVERSITY", "1") == "1",
+            diversity_ref=os.environ.get("DS_DIVERSITY_REF", "local"),
+            neighbor_radius=int(os.environ.get("DS_NEIGHBOR_RADIUS", 1)),
+            visual_grid=tuple(int(x) for x in grid.split("x")) if grid else None,
+            recency_weight=float(os.environ.get("DS_RECENCY_WEIGHT", 1.0)),
+            recency_tau=float(os.environ.get("DS_RECENCY_TAU", 32)),
+            visual_share=None if share == "joint" else float(share),
+            recent_size=int(os.environ.get("DS_RECENT", 8)),
+        )
     return kwargs
 
 

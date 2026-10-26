@@ -10,7 +10,7 @@ export HF_HUB_OFFLINE=1
 
 ckpt=/root/autodl-tmp/weights/Qwen3-VL-4B-Instruct
 
-for method in streamingllm h2o snapkv
+for method in streamingllm h2o snapkv dual_scored
 do
 export KV_CACHE_TYPE=$method
   for ratio in 0.5 0.8 0.9

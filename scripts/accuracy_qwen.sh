@@ -15,7 +15,7 @@ if (( num_processes > 1 )); then
 fi
 
 
-for method in streamingllm h2o snapkv
+for method in streamingllm h2o snapkv dual_scored
 do
 export KV_CACHE_TYPE=$method
   for ratio in 0.95 0.9 0.8 0.5
