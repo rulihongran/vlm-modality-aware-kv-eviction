@@ -19,7 +19,7 @@ if [[ -n "${ACCELERATE_MIXED_PRECISION:-}" ]]; then
 fi
 
 
-for method in streamingllm h2o snapkv dual_scored
+for method in streamingllm h2o snapkv dual_scored compress_evict
 do
 export KV_CACHE_TYPE=$method
   for ratio in 0.95 0.9 0.8 0.5

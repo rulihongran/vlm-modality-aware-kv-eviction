@@ -3,6 +3,7 @@ import os
 from colorama import Fore, Style
 
 from .base import BaseKVCache
+from .compress_evict import CompressEvictKVCache
 from .dual_scored import DualScoredKVCache
 from .h2o import H2OCache
 from .snapkv import SnapKVCache
@@ -13,6 +14,7 @@ METHODS = {
     "h2o": H2OCache,
     "snapkv": SnapKVCache,
     "dual_scored": DualScoredKVCache,
+    "compress_evict": CompressEvictKVCache,
 }
 
 # model type -> (image_token_id, layer_num)
@@ -51,6 +53,16 @@ def _method_kwargs(method):
             recency_tau=float(os.environ.get("DS_RECENCY_TAU", 32)),
             visual_share=None if share == "joint" else float(share),
             recent_size=int(os.environ.get("DS_RECENT", 8)),
+        )
+    elif method == "compress_evict":
+        rank = os.environ.get("CE_RANK", "auto")  # "auto": visual memory = Tv * (1 - PRUNE_RATIO)
+        rank_k, rank_v = os.environ.get("CE_RANK_K", rank), os.environ.get("CE_RANK_V", rank)
+        kwargs.update(
+            rank_k=None if rank_k == "auto" else int(rank_k),
+            rank_v=None if rank_v == "auto" else int(rank_v),
+            cross_ratio=float(os.environ.get("CE_CROSS_RATIO", 0.5)),  # weight of visual-query attention
+            recent_size=int(os.environ.get("CE_RECENT", 8)),
+            svd=os.environ.get("CE_SVD", "exact"),  # "exact" or "lowrank" (randomized)
         )
     return kwargs
 

@@ -1,0 +1,267 @@
+import math
+
+import torch
+from transformers.cache_utils import DynamicCache, DynamicLayer
+
+from .base import BaseKVCache
+
+EPS = 1e-6
+
+
+def _masked_mean(x, mask):
+    mask = mask.to(x.dtype)
+    return (x * mask).sum(-1, keepdim=True) / mask.sum(-1, keepdim=True).clamp(min=1)
+
+
+class LowRankVisualLayer(DynamicLayer):
+    """One layer's cache: visual KV stored as low-rank factors, text KV stored as usual.
+
+    `keys` / `values` hold only the text tokens [B, Hkv, Tt, D]. Visual keys are stored as
+    coef [B, Tv, Rk] @ basis [B, Rk, Hkv * D] (likewise for values), shared by all KV heads
+    (multi-head compression, AttentionPack Sec. 3.1). `update` reconstructs them, so attention
+    sees [visual | text | new] keys.
+    """
+
+    def __init__(self, keys, values, vis_k=None, vis_v=None):
+        super().__init__()
+        self.lazy_initialization(keys)
+        self.keys, self.values = keys, values
+        self.num_kv_heads, self.head_dim = keys.shape[1], keys.shape[-1]
+        self.vis_k, self.vis_v = vis_k, vis_v  # (coef, basis) or None
+
+    @property
+    def num_visual(self):
+        return 0 if self.vis_k is None else self.vis_k[0].shape[1]
+
+    def _expand(self, factors):
+        coef, basis = factors
+        bsz, num_vis, _ = coef.shape
+        full = torch.bmm(coef, basis).view(bsz, num_vis, self.num_kv_heads, self.head_dim)
+        return full.transpose(1, 2)
+
+    def visual_states(self):
+        return self._expand(self.vis_k), self._expand(self.vis_v)
+
+    def update(self, key_states, value_states, cache_kwargs=None):
+        self.keys = torch.cat([self.keys, key_states], dim=-2)
+        self.values = torch.cat([self.values, value_states], dim=-2)
+        if self.vis_k is None:
+            return self.keys, self.values
+        vis_k, vis_v = self.visual_states()
+        return torch.cat([vis_k, self.keys], dim=-2), torch.cat([vis_v, self.values], dim=-2)
+
+    def get_seq_length(self):
+        return self.num_visual + self.keys.shape[-2]
+
+    def stored_elements(self):
+        """Number of stored K + V elements, for memory accounting."""
+        total = self.keys.numel() + self.values.numel()
+        for factors in (self.vis_k, self.vis_v):
+            if factors is not None:
+                total += sum(t.numel() for t in factors)
+        return total
+
+
+class CompressEvictKVCache(BaseKVCache):
+    """Visual compression + textual eviction.
+
+    Visual KV (AttentionPack, Ilhan et al., 2026): all visual tokens are kept. After prefill, the visual
+    keys of a layer are merged across KV heads into a [Tv, Hkv * D] matrix and replaced by a rank-Rk
+    truncated SVD (values likewise with Rv). Text tokens are not compressed.
+
+    Text KV: per-head top-k eviction (with sinks and a recent window). Each text key's score mixes the
+    mean attention it receives from text queries and from visual queries; each is averaged over the
+    queries that can see the key and mean-normalized over text keys, then mixed with `cross_ratio`.
+    Generated tokens are text queries.
+
+    Budget: the memory stays equal to an eviction method's budget of int(N * (1 - ratio)) tokens. Visual
+    factors cost (Tv + Hkv * D) * (Rk + Rv) / (2 * Hkv * D) token-equivalents; text gets the rest.
+    `rank=None` picks the rank so that visual memory is Tv * (1 - ratio), i.e. both modalities are
+    compressed by the same ratio.
+    """
+
+    def __init__(self, rank_k=None, rank_v=None, cross_ratio=0.5, recent_size=8, svd="exact", **kwargs):
+        super().__init__(**kwargs)
+        self.rank_k, self.rank_v = rank_k, rank_v
+        self.cross_ratio = cross_ratio
+        self.recent_size = recent_size
+        self.svd = svd
+
+        layers = [None] * self.layer_num
+        self.txt_sum, self.txt_cnt, self.vis_sum, self.vis_cnt = (list(layers) for _ in range(4))
+        self.vis_pos, self.vis_valid = list(layers), list(layers)  # [B, Hkv, Tv]
+        self.visual_cost = [0] * self.layer_num  # token-equivalents
+        self.aligned_state = BaseKVCache.aligned_state + ("txt_sum", "txt_cnt", "vis_sum", "vis_cnt")
+
+    def recent_window(self, budget):
+        return self.recent_size
+
+    # ---------------------------------------------------------------- scoring
+
+    def prefill_scores(self, attn, query_mask=None):
+        """[B, Hq, N, N] -> [B, Hq, N, 2]: attention each key receives from visual / text queries."""
+        if self.is_visual is None:
+            self.is_visual = torch.zeros(attn.shape[0], attn.shape[-1], dtype=torch.bool, device=attn.device)
+        q_vis = self.is_visual.to(device=attn.device, dtype=attn.dtype)
+        q_txt = 1 - q_vis
+        if query_mask is not None:
+            q_vis, q_txt = q_vis * query_mask, q_txt * query_mask
+        from_vis = torch.einsum("bhqk,bq->bhk", attn, q_vis)
+        from_txt = torch.einsum("bhqk,bq->bhk", attn, q_txt)
+        return torch.stack([from_vis, from_txt], dim=-1)
+
+    def text_scores(self, idx):
+        valid = self.token_valid[idx]
+        has_txt, has_vis = self.txt_cnt[idx] > 0, self.vis_cnt[idx] > 0
+        from_txt = self.txt_sum[idx] / self.txt_cnt[idx].clamp(min=1)
+        from_vis = self.vis_sum[idx] / self.vis_cnt[idx].clamp(min=1)
+        from_txt = from_txt / (_masked_mean(from_txt, valid & has_txt) + EPS)
+        from_vis = from_vis / (_masked_mean(from_vis, valid & has_vis) + EPS)
+        w_txt = (1 - self.cross_ratio) * has_txt.float()
+        w_vis = self.cross_ratio * has_vis.float()
+        return (w_txt * from_txt + w_vis * from_vis) / (w_txt + w_vis).clamp(min=EPS)
+
+    # ---------------------------------------------------------------- visual compression
+
+    def _ranks(self, num_vis, width):
+        if self.rank_k is None or self.rank_v is None:
+            auto = math.floor((1 - self.ratio) * num_vis * width / (num_vis + width))
+        rank_k = auto if self.rank_k is None else self.rank_k
+        rank_v = auto if self.rank_v is None else self.rank_v
+        limit = min(num_vis, width)
+        return max(1, min(rank_k, limit)), max(1, min(rank_v, limit))
+
+    def _low_rank(self, x, rank):
+        """x [B, Tv, W] -> (coef [B, Tv, R] scaled by singular values, basis [B, R, W])."""
+        dtype = x.dtype
+        x = x.float()
+        if self.svd == "lowrank":
+            u, s, v = torch.svd_lowrank(x, q=min(rank + 10, *x.shape[-2:]), niter=2)
+            vh = v.transpose(-1, -2)
+        else:
+            u, s, vh = torch.linalg.svd(x, full_matrices=False)
+        coef = u[..., :rank] * s[..., None, :rank]
+        return coef.to(dtype), vh[..., :rank, :].contiguous().to(dtype)
+
+    @staticmethod
+    def _padded_indices(mask):
+        """Per-row indices where mask [B, N] is set, padded to a rectangle. Returns (idx, valid) [B, M]."""
+        counts = mask.sum(-1)
+        width = int(counts.max().item()) if mask.numel() else 0
+        order = (~mask).long().argsort(dim=-1, stable=True)[:, :width]  # set positions first, in order
+        valid = torch.arange(width, device=mask.device)[None, :] < counts[:, None]
+        return order, valid
+
+    # ---------------------------------------------------------------- main loop
+
+    def _prefill(self, past_key_values, budget, attentions, input_ids, attention_mask=None):
+        if input_ids is not None:  # before reducing attention, which splits queries by modality
+            self.is_visual = input_ids == self.image_token_id
+        online = isinstance(attentions, dict) and attentions.get("online_prefill", False)
+        if online:
+            reduced = self._online_scores
+            self._online_scores = None
+            self._online_query_mask = None
+        elif attentions is None:
+            reduced = [None] * self.layer_num
+        else:
+            reduced = [self._reduce_prefill(a, attention_mask) if a is not None else None for a in attentions]
+
+        layers = []
+        for idx, (k, v) in enumerate(past_key_values):
+            bsz, num_kv_heads, seq_len, head_dim = k.shape
+            device = k.device
+            if self.is_visual is None:
+                self.is_visual = torch.zeros(bsz, seq_len, dtype=torch.bool, device=device)
+            is_visual = self.is_visual.to(device)
+            all_pos = torch.arange(seq_len, device=device).expand(bsz, num_kv_heads, -1)
+            valid = self._valid_at_positions(attention_mask, all_pos)[:, 0]  # [B, N]
+            width = num_kv_heads * head_dim
+
+            # Visual: keep all, store low-rank factors of the head-merged matrix.
+            vis_idx, vis_ok = self._padded_indices(is_visual & valid)
+            num_vis = vis_idx.shape[-1]
+            vis_k = vis_v = None
+            if num_vis > 0:
+                rows = vis_idx[:, None, :, None].expand(-1, num_kv_heads, -1, head_dim)
+                keep = vis_ok[:, None, :, None]
+
+                def merged(x):
+                    return (x.gather(-2, rows) * keep).transpose(1, 2).reshape(bsz, num_vis, width)
+
+                rank_k, rank_v = self._ranks(num_vis, width)
+                vis_k, vis_v = self._low_rank(merged(k), rank_k), self._low_rank(merged(v), rank_v)
+                self.visual_cost[idx] = math.ceil((num_vis + width) * (rank_k + rank_v) / (2 * width))
+            self.vis_pos[idx] = vis_idx[:, None, :].expand(-1, num_kv_heads, -1)
+            self.vis_valid[idx] = vis_ok[:, None, :].expand(-1, num_kv_heads, -1)
+
+            # Text: gather the non-visual tokens, then evict by cross-modal attention.
+            txt_idx, txt_ok = self._padded_indices(~is_visual)
+            txt_idx3 = txt_idx[:, None, :].expand(-1, num_kv_heads, -1)
+            self.token_pos[idx] = txt_idx3
+            self.token_valid[idx] = txt_ok[:, None, :] & valid.gather(-1, txt_idx)[:, None, :].expand_as(txt_idx3)
+            self._init_text_state(idx, reduced[idx], txt_idx3, valid, is_visual, num_kv_heads)
+            gather = txt_idx3[..., None].expand(-1, -1, -1, head_dim)
+            txt_k, txt_v = k.gather(-2, gather), v.gather(-2, gather)
+            txt_k, txt_v = self._evict_text(idx, txt_k, txt_v, budget)
+            layers.append(LowRankVisualLayer(txt_k, txt_v, vis_k, vis_v))
+        return self._build_cache(layers)
+
+    def _init_text_state(self, idx, reduced, txt_idx3, valid, is_visual, num_kv_heads):
+        bsz = txt_idx3.shape[0]
+        device = txt_idx3.device
+        if reduced is None:
+            from_vis = from_txt = torch.zeros(txt_idx3.shape, device=device)
+        else:
+            reduced = self._group_heads(reduced, num_kv_heads).to(device)
+            from_vis = reduced[..., 0].gather(-1, txt_idx3)
+            from_txt = reduced[..., 1].gather(-1, txt_idx3)
+        # Causal: key j is seen by the valid queries at positions >= j.
+        q_vis = (is_visual & valid).float()
+        q_txt = (~is_visual & valid).float()
+        cnt_vis = q_vis.flip(-1).cumsum(-1).flip(-1)[:, None, :].expand(bsz, num_kv_heads, -1).gather(-1, txt_idx3)
+        cnt_txt = q_txt.flip(-1).cumsum(-1).flip(-1)[:, None, :].expand(bsz, num_kv_heads, -1).gather(-1, txt_idx3)
+        self.vis_sum[idx], self.vis_cnt[idx] = from_vis, cnt_vis
+        self.txt_sum[idx], self.txt_cnt[idx] = from_txt, cnt_txt
+        self.scores[idx] = torch.zeros(txt_idx3.shape, device=device)
+
+    def text_budget(self, idx, budget):
+        return max(budget - self.visual_cost[idx], 1)
+
+    def _evict_text(self, idx, k, v, budget):
+        self.scores[idx] = self.text_scores(idx)
+        return self._evict(idx, k, v, self.text_budget(idx, budget))
+
+    def _decode(self, past_key_values, budget, num_of_token, attentions, attention_mask=None):
+        for idx, layer in enumerate(past_key_values.layers):
+            k, v = layer.keys, layer.values  # text tokens, including the new ones
+            bsz, num_kv_heads, seq_len, _ = k.shape
+            num_new = seq_len - self.scores[idx].shape[-1]
+            new_pos = torch.arange(num_of_token - num_new, num_of_token, device=k.device).expand(bsz, num_kv_heads, -1)
+            zeros = torch.zeros(bsz, num_kv_heads, num_new, device=k.device)
+            self.token_pos[idx] = torch.cat([self.token_pos[idx], new_pos], dim=-1)
+            self.token_valid[idx] = torch.cat(
+                [self.token_valid[idx], self._valid_at_positions(attention_mask, new_pos)], dim=-1
+            )
+            for name in ("scores", "txt_sum", "txt_cnt", "vis_sum", "vis_cnt"):
+                state = getattr(self, name)
+                state[idx] = torch.cat([state[idx], zeros], dim=-1)
+
+            attn = None if attentions is None or attentions[idx] is None else attentions[idx].float()
+            if attn is not None:
+                # Keys are laid out [visual | text]; generated tokens are text queries.
+                received = self._group_heads(attn[..., layer.num_visual:].sum(dim=-2), num_kv_heads)
+                self.txt_sum[idx] = self.txt_sum[idx] + received
+                self.txt_cnt[idx] = self.txt_cnt[idx] + attn.shape[-2]
+            layer.keys, layer.values = self._evict_text(idx, k, v, budget)
+        return self._build_cache(past_key_values.layers)
+
+    def _build_cache(self, layers):
+        cache = DynamicCache()
+        cache.layers = list(layers)
+        cache.kv_token_pos = [torch.cat([vp, tp], dim=-1) for vp, tp in zip(self.vis_pos, self.token_pos)]
+        cache.kv_token_valid = [torch.cat([vv, tv], dim=-1) for vv, tv in zip(self.vis_valid, self.token_valid)]
+        return cache
+
+    def retained_visual_count(self, layer_idx):
+        return self.vis_valid[layer_idx].sum(-1)
