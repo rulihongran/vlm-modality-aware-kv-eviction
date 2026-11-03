@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PSC Bridges-2. Submit from the repository root; the job creates/activates .venv-py312-v100:
-#   CKPT=/path/to/Qwen3-VL-8B-Instruct sbatch -A YOUR_CHARGE_ID scripts/accuracy_qwen_v100.slurm
-# For 4B, also export MODEL_TYPE=qwen-4B and set CKPT to the 4B checkpoint.
+#   sbatch -A cis260267p --gres=gpu:v100-32:1 --cpus-per-task=5 --mem=60G scripts/1.slurm
+# Checkpoint and cache paths are fixed below; update them here when changing models.
 # Optional: export PROJECT_DIR if submitting from outside the repository.
 # Optional: export VENV_DIR=/path/to/venv to use a different virtual environment.
 # Requires uv on PATH (or installed at ~/.local/bin/uv).
@@ -14,12 +14,28 @@
 #SBATCH --gres=gpu:v100-32:4
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-#SBATCH --time=24:00:00
-#SBATCH --output=qwen-baselines-%j.out
-#SBATCH --error=qwen-baselines-%j.err
+#SBATCH --time=4:00:00
+#SBATCH --output=/ocean/projects/cis260267p/houp/qwen-baselines-%j.out
+#SBATCH --error=/ocean/projects/cis260267p/houp/qwen-baselines-%j.err
 #SBATCH --export=ALL
 
 set -euo pipefail
+
+# Set paths before Python starts so libraries initialize their caches on project storage.
+# Keep authentication in the existing home token file while moving HF_HOME.
+export HF_HOME="/ocean/projects/cis260267p/houp/cache/huggingface"
+export HF_HUB_CACHE="/ocean/projects/cis260267p/houp/cache/huggingface/hub"
+export HF_DATASETS_CACHE="/ocean/projects/cis260267p/houp/cache/huggingface/datasets"
+export HF_XET_CACHE="/ocean/projects/cis260267p/houp/cache/huggingface/xet"
+export HF_TOKEN_PATH="/jet/home/houp/.cache/huggingface/token"
+export TMPDIR="/ocean/projects/cis260267p/houp/tmp"
+export PIP_CACHE_DIR="/ocean/projects/cis260267p/houp/cache/pip"
+export UV_CACHE_DIR="/ocean/projects/cis260267p/houp/cache/uv"
+export OUTPUT_ROOT="/ocean/projects/cis260267p/houp/runs/qwen-baselines-${SLURM_JOB_ID}"
+mkdir -p "$HF_HOME" "$HF_HUB_CACHE" "$HF_DATASETS_CACHE" "$HF_XET_CACHE" \
+  "$TMPDIR" "$PIP_CACHE_DIR" "$UV_CACHE_DIR" "$OUTPUT_ROOT"
+printf 'HF_HOME=%s\nHF_HUB_CACHE=%s\nHF_DATASETS_CACHE=%s\nTMPDIR=%s\nOUTPUT_ROOT=%s\n' \
+  "$HF_HOME" "$HF_HUB_CACHE" "$HF_DATASETS_CACHE" "$TMPDIR" "$OUTPUT_ROOT"
 
 # PyTorch 2.8 provides CUDA 12.6 wheels; the HW2 CUDA 12.4 recipe uses
 # different dependencies. Keep the toolkit and selected wheel explicit.
@@ -79,9 +95,7 @@ export MODEL_TYPE="${MODEL_TYPE:-qwen-8B}"
 # V100 uses FP16; BF16 requires newer GPUs.
 export MODEL_DTYPE=float16
 export ACCELERATE_MIXED_PRECISION=no
-: "${CKPT:?Set CKPT to your checkpoint directory or Hugging Face model ID before submitting}"
-export CKPT
-export OUTPUT_ROOT="${OUTPUT_ROOT:-$project_dir/logs/qwen-baselines-${SLURM_JOB_ID}}"
+export CKPT="/ocean/projects/cis260018p/houp/models/Qwen3-VL-8B-Instruct"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export PYTHONUNBUFFERED=1
 export TOKENIZERS_PARALLELISM=false
