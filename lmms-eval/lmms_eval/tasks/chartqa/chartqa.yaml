@@ -1,6 +1,6 @@
 dataset_path: lmms-lab/ChartQA
 dataset_kwargs:
-  token: True
+  token: null  # Use a saved HF token if available; allow public anonymous access.
 task: "chartqa"
 test_split: test
 output_type: generate_until

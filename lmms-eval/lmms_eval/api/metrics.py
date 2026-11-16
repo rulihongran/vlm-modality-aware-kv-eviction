@@ -549,36 +549,19 @@ def stderr_for_metric(metric, bootstrap_iters: int):
     if bootstrap_iters <= 0:
         # return no function (don't compute stderr) if bootstrap iters = 0
         return None
-    # for coco_cap_chair
-    # for amber_g
-    from lmms_eval.tasks.amber_g.utils import (
-        amber_g_aggregate_chair,
-        amber_g_aggregate_cog,
-        amber_g_aggregate_cover,
-        amber_g_aggregate_hal,
-    )
-    from lmms_eval.tasks.coco_cap_chair.utils import (
-        coco_cap_chair_aggregate_results_chair_i,
-        coco_cap_chair_aggregate_results_chair_s,
-        coco_cap_chair_aggregate_results_recall,
-    )
-
-    bootstrappable = [
-        median,
-        matthews_corrcoef,
-        f1_score,
-        perplexity,
-        bleu,
-        chrf,
-        ter,
-        coco_cap_chair_aggregate_results_chair_i,
-        coco_cap_chair_aggregate_results_chair_s,
-        coco_cap_chair_aggregate_results_recall,
-        amber_g_aggregate_chair,
-        amber_g_aggregate_cover,
-        amber_g_aggregate_hal,
-        amber_g_aggregate_cog,
-    ]
+    # Identify optional task aggregators without importing their heavy dependencies.
+    bootstrappable = [median, matthews_corrcoef, f1_score, perplexity, bleu, chrf, ter]
+    optional_bootstrappable = {
+        "coco_cap_chair_aggregate_results_chair_i",
+        "coco_cap_chair_aggregate_results_chair_s",
+        "coco_cap_chair_aggregate_results_recall",
+        "amber_g_aggregate_chair",
+        "amber_g_aggregate_cover",
+        "amber_g_aggregate_hal",
+        "amber_g_aggregate_cog",
+    }
+    if getattr(metric, "__name__", "") in optional_bootstrappable:
+        return lambda x: bootstrap_stderr(metric, x, iters=bootstrap_iters)
 
     if metric in bootstrappable:
         return lambda x: bootstrap_stderr(metric, x, iters=bootstrap_iters)

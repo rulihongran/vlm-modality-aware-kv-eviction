@@ -1,0 +1,64 @@
+# Qwen3-VL on this Vast instance
+
+Hardware: 1 x A100-SXM4 80GB. Environment: `.venv-qwen`, Python 3.12,
+PyTorch 2.8.0+cu126, torchvision 0.23.0+cu126, transformers 4.57.3.
+The system CUDA 13 toolkit does not need changing; PyTorch uses its bundled CUDA 12.6 runtime.
+The original PSC Slurm script is preserved.
+
+Run from the repository root:
+
+```bash
+# Install/rebuild (already performed on this instance)
+bash scripts/setup_qwen_local.sh
+
+# Small end-to-end evaluation: one method, one ratio, two ChartQA samples
+TASKS=chartqa LIMIT=2 METHODS=streamingllm RATIOS=0.9 bash scripts/accuracy_qwen_local.sh
+
+# Original sweep: 5 methods x 4 ratios x 4 tasks, one GPU
+bash scripts/accuracy_qwen_local.sh
+```
+
+The first evaluation downloads datasets; `LIMIT` reduces evaluated samples, not
+the size of dataset downloads. The full sweep runs serially and takes longer than
+the original four-GPU PSC job. Results and console logs are saved under
+`runs/qwen-local-<timestamp>/<method>/prune_<ratio>/`.
+
+The default model is `Qwen/Qwen3-VL-8B-Instruct`; its downloaded weights are reused
+from `/workspace/.hf_home`. Local scripts default to ordinary HTTP downloads
+(`HF_HUB_DISABLE_XET=1`) because the Xet download stalled on this instance. Override with `CKPT=/absolute/path/to/model` if needed.
+Use `OUTPUT_ROOT`, `TASKS`, `METHODS` (space separated), `RATIOS` (space separated),
+`LIMIT`, `CUDA_VISIBLE_DEVICES`, `NUM_PROCESSES`, and `MODEL_DTYPE` to override defaults.
+FP16, eager attention, 1024 image tokens and 32 generated tokens match the PSC configuration.
+Task-specific generation limits may be lower.
+
+`setup_qwen_local.sh` applies the README's masking/image-token/frame patches,
+backs up modified dependency files as `*.qwen-original`, and checks CUDA FP16 and imports.
+It also corrects decord 0.6.0's internal wheel tag to match its official
+`py3-none-manylinux2010_x86_64` filename (it loads its library via ctypes).
+PyArrow 19.0.1 is pinned for NumPy 1.26.4 compatibility; datasets stays below 4
+for legacy dataset-script support. The installed package snapshot is at
+`.venv-qwen/installed-packages.txt`.
+
+ChartQA and DocVQA task configs use `token: null`, allowing public anonymous access
+and automatically using a saved HF token when present. For restricted datasets,
+log in with `.venv-qwen/bin/hf auth login` using your own account.
+
+`/workspace` is NOT backed by a persistent volume on this instance. Stop/start
+preserves it, but recycle/destroy deletes the environment, caches, and results.
+Copy results off the instance before recycling/destroying it.
+
+Validation performed on this instance:
+
+- Dependency check, Qwen model import and A100 FP16 matrix multiply passed.
+- Real 8B weights + synthetic red image: full cache and all five eviction methods
+  passed prefill and multiple decode steps at prune ratio 0.9; peak allocated GPU
+  memory was 16.51 GiB for this small image test.
+- `TASKS=chartqa LIMIT=2 METHODS=streamingllm RATIOS=0.9` completed generation,
+  scoring, aggregated JSON and sample JSONL output. Temporary validation outputs
+  were removed after verification. Two samples are a pipeline check, not an accuracy estimate.
+- Fixed `lmms_eval/api/metrics.py` to identify optional AMBER/CHAIR aggregators
+  without importing those unrelated tasks for every standard-error calculation.
+  Standard-error algorithms are preserved. Local launch uses DEBUG verbosity
+  so lmms-eval propagates failures instead of logging them and exiting successfully.
+
+The full sweep and the other three datasets have not been evaluated here.
