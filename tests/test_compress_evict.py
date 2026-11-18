@@ -20,6 +20,44 @@ class CompressionTests(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(0)
 
+    def test_randomized_svd_preserves_rank_and_near_optimal_error(self):
+        # A decaying spectrum exercises truncation (unlike the tiny full-rank cases).
+        left, _ = torch.linalg.qr(torch.randn(2, 96, 64))
+        right, _ = torch.linalg.qr(torch.randn(2, 64, 64))
+        x = (left * torch.logspace(0, -3, 64)) @ right.transpose(-1, -2)
+        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG)
+        exact = CompressEvictKVCache(layer_num=1, image_token_id=IMG, svd="exact")
+        for rank in (4, 16, 32):
+            with self.subTest(rank=rank):
+                coef, basis = method._low_rank(x, rank)
+                ref_coef, ref_basis = exact._low_rank(x, rank)
+                self.assertEqual(coef.shape, (2, 96, rank))
+                self.assertEqual(basis.shape, (2, rank, 64))
+                err = torch.linalg.vector_norm(x - coef @ basis, dim=(-2, -1))
+                best = torch.linalg.vector_norm(x - ref_coef @ ref_basis, dim=(-2, -1))
+                self.assertTrue((err <= best * 1.03).all(), (err, best))
+
+    def test_shared_layout_matches_independent_layers_with_padding(self):
+        ids = torch.cat([prompt(), prompt()], dim=0)
+        ids[1, 4:8] = 1  # Different visual counts in the batch.
+        mask = torch.ones_like(ids)
+        mask[0, :2] = 0
+        n = ids.shape[-1]
+        states = [(torch.randn(2, 2, n, 8), torch.randn(2, 2, n, 8)) for _ in range(3)]
+        method = CompressEvictKVCache(layer_num=3, image_token_id=IMG, ratio=.5, svd="exact")
+        with patch.object(method, "_padded_indices", wraps=method._padded_indices) as gather_indices:
+            cache = method(states, n, None, ids, attention_mask=mask)
+        self.assertEqual(gather_indices.call_count, 2)  # Once per modality, not per layer.
+        for idx, state in enumerate(states):
+            separate = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.5, svd="exact")
+            reference = separate([state], n, None, ids, attention_mask=mask)
+            for actual, expected in zip(cache.layers[idx].visual_states(), reference.layers[0].visual_states()):
+                torch.testing.assert_close(actual, expected)
+            torch.testing.assert_close(cache.layers[idx].keys, reference.layers[0].keys)
+            torch.testing.assert_close(cache.layers[idx].values, reference.layers[0].values)
+            torch.testing.assert_close(cache.kv_token_pos[idx], reference.kv_token_pos[0])
+            torch.testing.assert_close(cache.kv_token_valid[idx], reference.kv_token_valid[0])
+
     def test_low_rank_visual_is_reconstructed_exactly(self):
         ids = prompt(num_pre=4, grid=4, num_post=6)
         n = ids.shape[-1]

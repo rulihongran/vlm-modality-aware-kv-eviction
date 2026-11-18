@@ -31,6 +31,43 @@ Use `OUTPUT_ROOT`, `TASKS`, `METHODS` (space separated), `RATIOS` (space separat
 FP16, eager attention, 1024 image tokens and 32 generated tokens match the PSC configuration.
 Task-specific generation limits may be lower.
 
+## Compress-evict SVD and speed comparison
+
+`compress_evict` now defaults to AttentionPack-style randomized SVD
+(`CE_SVD=lowrank`, two power iterations). It samples 10 extra directions before
+truncating to the existing rank, to reduce approximation error. The stored rank,
+visual memory accounting and text eviction budget are unchanged. Only image KV
+is compressed. Key compression still happens after RoPE; this change does not
+implement AttentionPack's pre-RoPE Key compression or attention-aware decompression.
+
+Options: `CE_SVD=exact` restores the previous full-SVD decomposition;
+`CE_SVD_OVERSAMPLE=0 CE_SVD_NITER=2` matches AttentionPack's `q=rank, niter=2`.
+The default oversampling is a quality safeguard, not a guarantee of unchanged
+task accuracy. Randomized SVD uses the PyTorch random generator; use the same
+seeds for comparisons. Large ranks may not benefit from randomized SVD.
+
+Compare speed on the same GPU, with fixed decode lengths and separate outputs:
+
+```bash
+CE_SVD=exact METHODS=compress_evict RATIOS="0.95 0.5" NUM_SAMPLES=50 \
+  OUTPUT_ROOT=runs/ce-profile-exact bash scripts/profile_qwen_chartqa.sh
+CE_SVD=lowrank METHODS=compress_evict RATIOS="0.95 0.5" NUM_SAMPLES=50 \
+  OUTPUT_ROOT=runs/ce-profile-lowrank bash scripts/profile_qwen_chartqa.sh
+```
+
+Compare accuracy separately using the same ChartQA subset before a full run:
+
+```bash
+CE_SVD=exact METHODS=compress_evict RATIOS="0.95 0.5" LIMIT=200 \
+  OUTPUT_ROOT=runs/ce-accuracy-exact bash scripts/accuracy_qwen_chartqa.sh
+CE_SVD=lowrank METHODS=compress_evict RATIOS="0.95 0.5" LIMIT=200 \
+  OUTPUT_ROOT=runs/ce-accuracy-lowrank bash scripts/accuracy_qwen_chartqa.sh
+```
+
+Check `relaxed_overall` and individual responses; a small subset is a screening
+check, not proof of unchanged full-dataset accuracy. Decode still reconstructs
+all image KV every step, so this optimization mainly targets prefill compression.
+
 `setup_qwen_local.sh` applies the README's masking/image-token/frame patches,
 backs up modified dependency files as `*.qwen-original`, and checks CUDA FP16 and imports.
 It also corrects decord 0.6.0's internal wheel tag to match its official

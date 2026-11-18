@@ -80,12 +80,19 @@ class CompressEvictKVCache(BaseKVCache):
     compressed by the same ratio.
     """
 
-    def __init__(self, rank_k=None, rank_v=None, cross_ratio=0.5, recent_size=8, svd="exact", **kwargs):
+    def __init__(self, rank_k=None, rank_v=None, cross_ratio=0.5, recent_size=8,
+                 svd="lowrank", svd_oversample=10, svd_niter=2, **kwargs):
         super().__init__(**kwargs)
+        if svd not in ("exact", "lowrank"):
+            raise ValueError("svd must be 'exact' or 'lowrank'")
+        if svd_oversample < 0 or svd_niter < 0:
+            raise ValueError("svd_oversample and svd_niter must be nonnegative")
         self.rank_k, self.rank_v = rank_k, rank_v
         self.cross_ratio = cross_ratio
         self.recent_size = recent_size
         self.svd = svd
+        self.svd_oversample = svd_oversample
+        self.svd_niter = svd_niter
 
         layers = [None] * self.layer_num
         self.txt_sum, self.txt_cnt, self.vis_sum, self.vis_cnt = (list(layers) for _ in range(4))
@@ -136,7 +143,12 @@ class CompressEvictKVCache(BaseKVCache):
         dtype = x.dtype
         x = x.float()
         if self.svd == "lowrank":
-            u, s, v = torch.svd_lowrank(x, q=min(rank + 10, *x.shape[-2:]), niter=2)
+            # AttentionPack uses randomized SVD with two power iterations. Extra
+            # sampled directions improve the approximation without increasing the
+            # stored rank; set oversample=0 for its original q=rank setting.
+            u, s, v = torch.svd_lowrank(
+                x, q=min(rank + self.svd_oversample, *x.shape[-2:]), niter=self.svd_niter
+            )
             vh = v.transpose(-1, -2)
         else:
             u, s, vh = torch.linalg.svd(x, full_matrices=False)
@@ -168,18 +180,24 @@ class CompressEvictKVCache(BaseKVCache):
             reduced = [self._reduce_prefill(a, attention_mask) if a is not None else None for a in attentions]
 
         layers = []
+        layouts = {}  # Modality indices and padding are shared by layers on the same device.
         for idx, (k, v) in enumerate(past_key_values):
             bsz, num_kv_heads, seq_len, head_dim = k.shape
             device = k.device
             if self.is_visual is None:
                 self.is_visual = torch.zeros(bsz, seq_len, dtype=torch.bool, device=device)
-            is_visual = self.is_visual.to(device)
-            all_pos = torch.arange(seq_len, device=device).expand(bsz, num_kv_heads, -1)
-            valid = self._valid_at_positions(attention_mask, all_pos)[:, 0]  # [B, N]
+            layout_key = (device, bsz, seq_len)
+            if layout_key not in layouts:
+                is_visual = self.is_visual.to(device)
+                all_pos = torch.arange(seq_len, device=device).expand(bsz, 1, -1)
+                valid = self._valid_at_positions(attention_mask, all_pos)[:, 0]  # [B, N]
+                vis_idx, vis_ok = self._padded_indices(is_visual & valid)
+                txt_idx, txt_ok = self._padded_indices(~is_visual)
+                layouts[layout_key] = (is_visual, valid, vis_idx, vis_ok, txt_idx, txt_ok)
+            is_visual, valid, vis_idx, vis_ok, txt_idx, txt_ok = layouts[layout_key]
             width = num_kv_heads * head_dim
 
             # Visual: keep all, store low-rank factors of the head-merged matrix.
-            vis_idx, vis_ok = self._padded_indices(is_visual & valid)
             num_vis = vis_idx.shape[-1]
             vis_k = vis_v = None
             if num_vis > 0:
@@ -196,7 +214,6 @@ class CompressEvictKVCache(BaseKVCache):
             self.vis_valid[idx] = vis_ok[:, None, :].expand(-1, num_kv_heads, -1)
 
             # Text: gather the non-visual tokens, then evict by cross-modal attention.
-            txt_idx, txt_ok = self._padded_indices(~is_visual)
             txt_idx3 = txt_idx[:, None, :].expand(-1, num_kv_heads, -1)
             self.token_pos[idx] = txt_idx3
             self.token_valid[idx] = txt_ok[:, None, :] & valid.gather(-1, txt_idx)[:, None, :].expand_as(txt_idx3)
