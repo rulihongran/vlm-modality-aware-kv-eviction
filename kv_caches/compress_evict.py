@@ -2,6 +2,7 @@ import math
 
 import torch
 from transformers.cache_utils import DynamicCache, DynamicLayer
+from utils.kv_attention import factorized_visual_attention
 
 from .base import BaseKVCache
 
@@ -18,16 +19,17 @@ class LowRankVisualLayer(DynamicLayer):
 
     `keys` / `values` hold only the text tokens [B, Hkv, Tt, D]. Visual keys are stored as
     coef [B, Tv, Rk] @ basis [B, Rk, Hkv * D] (likewise for values), shared by all KV heads
-    (multi-head compression, AttentionPack Sec. 3.1). `update` reconstructs them, so attention
-    sees [visual | text | new] keys.
+    (multi-head compression, AttentionPack Sec. 3.1). Patched eager attention consumes factors
+    directly; other callers reconstruct the [visual | text | new] keys.
     """
 
-    def __init__(self, keys, values, vis_k=None, vis_v=None):
+    def __init__(self, keys, values, vis_k=None, vis_v=None, factor_attention=True):
         super().__init__()
         self.lazy_initialization(keys)
         self.keys, self.values = keys, values
         self.num_kv_heads, self.head_dim = keys.shape[1], keys.shape[-1]
         self.vis_k, self.vis_v = vis_k, vis_v  # (coef, basis) or None
+        self.factor_attention = factor_attention
 
     @property
     def num_visual(self):
@@ -45,10 +47,14 @@ class LowRankVisualLayer(DynamicLayer):
     def update(self, key_states, value_states, cache_kwargs=None):
         self.keys = torch.cat([self.keys, key_states], dim=-2)
         self.values = torch.cat([self.values, value_states], dim=-2)
-        if self.vis_k is None:
+        if self.vis_k is None or (cache_kwargs or {}).get("factor_attention", False):
             return self.keys, self.values
         vis_k, vis_v = self.visual_states()
         return torch.cat([vis_k, self.keys], dim=-2), torch.cat([vis_v, self.values], dim=-2)
+
+    def attention_forward(self, module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+        return factorized_visual_attention(query, key, value, self.vis_k, self.vis_v,
+                                           attention_mask, scaling, dropout, module.training)
 
     def get_seq_length(self):
         return self.num_visual + self.keys.shape[-2]
@@ -65,8 +71,9 @@ class LowRankVisualLayer(DynamicLayer):
 class CompressEvictKVCache(BaseKVCache):
     """Visual compression + textual eviction.
 
-    Visual KV (AttentionPack, Ilhan et al., 2026): all visual tokens are kept. After prefill, the visual
-    keys of a layer are merged across KV heads into a [Tv, Hkv * D] matrix and replaced by a rank-Rk
+    Visual KV: a mixture of text-query relevance and uniform coverage selects visual tokens.
+    After prefill, the selected visual keys are merged across KV heads into a [Tv, Hkv * D]
+    matrix and replaced by a rank-Rk
     truncated SVD (values likewise with Rv). Text tokens are not compressed.
 
     Text KV: per-head top-k eviction (with sinks and a recent window). Each text key's score mixes the
@@ -82,7 +89,8 @@ class CompressEvictKVCache(BaseKVCache):
 
     def __init__(self, rank_k=None, rank_v=None, cross_ratio=0.5, recent_size=8,
                  svd="lowrank", svd_oversample=10, svd_niter=2,
-                 text_min=32, recent_first=True, **kwargs):
+                 text_min=32, recent_first=True, visual_keep_ratio=0.5,
+                 visual_coverage=0.25, factor_attention=True, **kwargs):
         super().__init__(**kwargs)
         if svd not in ("exact", "lowrank"):
             raise ValueError("svd must be 'exact' or 'lowrank'")
@@ -90,6 +98,8 @@ class CompressEvictKVCache(BaseKVCache):
             raise ValueError("svd_oversample and svd_niter must be nonnegative")
         if text_min < 0 or recent_size < 0:
             raise ValueError("text_min and recent_size must be nonnegative")
+        if not 0 < visual_keep_ratio <= 1 or not 0 <= visual_coverage <= 1:
+            raise ValueError("visual_keep_ratio must be in (0, 1]; visual_coverage must be in [0, 1]")
         self.rank_k, self.rank_v = rank_k, rank_v
         self.cross_ratio = cross_ratio
         self.recent_size = recent_size
@@ -98,6 +108,9 @@ class CompressEvictKVCache(BaseKVCache):
         self.svd_niter = svd_niter
         self.text_min = text_min
         self.recent_first = recent_first
+        self.visual_keep_ratio = visual_keep_ratio
+        self.visual_coverage = visual_coverage
+        self.factor_attention = factor_attention
 
         layers = [None] * self.layer_num
         self.txt_sum, self.txt_cnt, self.vis_sum, self.vis_cnt = (list(layers) for _ in range(4))
@@ -159,10 +172,42 @@ class CompressEvictKVCache(BaseKVCache):
         max_sum = (2 * width * visual_budget) // (num_vis + width)
         if max_sum < 2:
             return 0, 0
+        if self.visual_keep_ratio < 1 and self.ratio > 0:
+            # Fewer visual positions allow a stronger representation at the same byte budget.
+            auto = max(1, min(num_vis, width, max_sum // 2))
+            rank_k = auto if self.rank_k is None else rank_k
+            rank_v = auto if self.rank_v is None else rank_v
         if rank_k + rank_v > max_sum:
             rank_k = max(1, min(rank_k, math.floor(max_sum * rank_k / (rank_k + rank_v))))
             rank_v = min(rank_v, max_sum - rank_k)
         return rank_k, rank_v
+
+    def _select_visual(self, indices, valid, reduced, original_valid, is_visual):
+        """Head-shared relevance selection plus stratified coverage in original visual order."""
+        count = indices.shape[-1]
+        if not count or self.visual_keep_ratio == 1 or self.ratio <= 0:
+            return indices, valid
+        target = max(1, math.ceil(count * self.visual_keep_ratio))
+        coverage = target if reduced is None else math.ceil(target * self.visual_coverage)
+        selected = torch.zeros_like(valid)
+        if coverage:
+            ordinal = torch.arange(coverage, device=indices.device) + 0.5
+            spread = (ordinal[None, :] * valid.sum(-1, keepdim=True) / coverage).long().clamp(max=count - 1)
+            selected.scatter_(-1, spread, valid.gather(-1, spread))
+        if reduced is not None:
+            query_counts = (~is_visual & original_valid).float().flip(-1).cumsum(-1).flip(-1)
+            relevance = reduced[..., 1].mean(1).gather(-1, indices)
+            relevance = relevance / query_counts.gather(-1, indices).clamp(min=1)
+        else:
+            relevance = torch.zeros_like(indices, dtype=torch.float32)
+        remaining = target - selected.sum(-1, keepdim=True)
+        selected |= self._top_mask(relevance, valid & ~selected, remaining)
+        # Fill rectangular rows only after all their valid visual candidates have been selected.
+        remaining = target - selected.sum(-1, keepdim=True)
+        selected |= ~valid & ((~valid).long().cumsum(-1) <= remaining)
+        order = torch.arange(count, device=indices.device).expand_as(indices)
+        keep = order.masked_fill(~selected, count).topk(target, largest=False, sorted=True).values
+        return indices.gather(-1, keep), valid.gather(-1, keep)
 
     def _low_rank(self, x, rank):
         """x [B, Tv, W] -> (coef [B, Tv, R] scaled by singular values, basis [B, R, W])."""
@@ -223,7 +268,10 @@ class CompressEvictKVCache(BaseKVCache):
             is_visual, valid, vis_idx, vis_ok, txt_idx, txt_ok = layouts[layout_key]
             width = num_kv_heads * head_dim
 
-            # Visual: keep all, store low-rank factors of the head-merged matrix.
+            # Visual: select once per layer (shared across KV heads), then compress.
+            vis_idx, vis_ok = self._select_visual(
+                vis_idx, vis_ok, None if reduced[idx] is None else reduced[idx].to(device), valid, is_visual
+            )
             num_vis = vis_idx.shape[-1]
             vis_k = vis_v = None
             reserve = self.reserved_text(txt_idx.shape[-1], budget)
@@ -255,7 +303,7 @@ class CompressEvictKVCache(BaseKVCache):
             gather = txt_idx3[..., None].expand(-1, -1, -1, head_dim)
             txt_k, txt_v = k.gather(-2, gather), v.gather(-2, gather)
             txt_k, txt_v = self._evict_text(idx, txt_k, txt_v, budget)
-            layers.append(LowRankVisualLayer(txt_k, txt_v, vis_k, vis_v))
+            layers.append(LowRankVisualLayer(txt_k, txt_v, vis_k, vis_v, self.factor_attention))
         return self._build_cache(layers)
 
     def _init_text_state(self, idx, reduced, txt_idx3, valid, is_visual, num_kv_heads):

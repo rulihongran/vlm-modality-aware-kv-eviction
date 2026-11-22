@@ -64,6 +64,9 @@ def _method_kwargs(method):
             recent_size=int(os.environ.get("CE_RECENT", 8)),
             text_min=int(os.environ.get("CE_TEXT_MIN", 32)),
             recent_first=os.environ.get("CE_RECENT_FIRST", "1") == "1",
+            visual_keep_ratio=float(os.environ.get("CE_VISUAL_KEEP_RATIO", 0.5)),
+            visual_coverage=float(os.environ.get("CE_VISUAL_COVERAGE", 0.25)),
+            factor_attention=os.environ.get("CE_FACTOR_ATTENTION", "1") == "1",
             svd=os.environ.get("CE_SVD", "lowrank"),  # "exact" or "lowrank" (randomized)
             svd_oversample=int(os.environ.get("CE_SVD_OVERSAMPLE", 10)),
             svd_niter=int(os.environ.get("CE_SVD_NITER", 2)),

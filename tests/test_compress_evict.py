@@ -97,7 +97,7 @@ class CompressionTests(unittest.TestCase):
         for x in (k, v):
             merged = torch.randn(int(vis.sum()), 3) @ torch.randn(3, 16)
             x[:, :, vis] = merged.view(-1, 2, 8).transpose(0, 1).unsqueeze(0)
-        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.5, rank_k=3, rank_v=3)
+        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.5, rank_k=3, rank_v=3, visual_keep_ratio=1)
         cache = method([(k, v)], n, None, ids)
         vis_k, vis_v = cache.layers[0].visual_states()
         torch.testing.assert_close(vis_k, k[:, :, vis])
@@ -109,7 +109,7 @@ class CompressionTests(unittest.TestCase):
         num_vis = int((ids == IMG).sum())
         for ratio in (.5, .7, .9):
             with self.subTest(ratio=ratio):
-                method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=ratio)
+                method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=ratio, visual_keep_ratio=1)
                 cache = method([kv(n)], n, None, ids)
                 layer = cache.layers[0]
                 budget = int(n * (1 - ratio) + 1e-6)
@@ -157,7 +157,7 @@ class CompressionTests(unittest.TestCase):
     def test_text_gets_budget_left_by_visual_factors(self):
         ids = prompt(num_pre=4, grid=4, num_post=12)
         n = ids.shape[-1]
-        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.5, rank_k=1, rank_v=1)
+        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.5, rank_k=1, rank_v=1, visual_keep_ratio=1)
         cache = method([kv(n)], n, [causal_attn(4, n)], ids)
         # 32 tokens -> budget 16; rank-1 visual factors cost ceil((16 + 16) * 2 / 32) = 2 tokens.
         self.assertEqual(method.visual_cost[0], 2)
@@ -167,7 +167,7 @@ class CompressionTests(unittest.TestCase):
     def test_state_stays_aligned_through_decode(self):
         ids = prompt()
         n = ids.shape[-1]
-        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.6)
+        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.6, visual_keep_ratio=1)
         cache = method([kv(n)], n, [causal_attn(4, n)], ids)
         for step in range(5):
             layer = cache.layers[0]
@@ -251,7 +251,7 @@ class CompressEvictIntegrationTests(unittest.TestCase):
                 with patch.object(generate_patches, "get_kv_cache", return_value=method):
                     result = model.generate(ids, max_new_tokens=4, do_sample=False, return_dict_in_generate=True)
                 layer = result.past_key_values.layers[0]
-                self.assertEqual(layer.num_visual, 16)
+                self.assertEqual(layer.num_visual, 8)
                 self.assertEqual(layer.keys.shape[-2], method.text_budget(0, int((ids.shape[-1] + 3) * .5)))
                 self.assertTrue((method.token_pos[0][..., -1] == ids.shape[-1] + 2).all())
 

@@ -65,8 +65,8 @@ CE_SVD=lowrank METHODS=compress_evict RATIOS="0.95 0.5" LIMIT=200 \
 ```
 
 Check `relaxed_overall` and individual responses; a small subset is a screening
-check, not proof of unchanged full-dataset accuracy. Decode still reconstructs
-all image KV every step, so this optimization mainly targets prefill compression.
+check, not proof of unchanged full-dataset accuracy. The SVD choice mainly targets prefill compression. Eager decode now supports factor
+attention directly; `CE_FACTOR_ATTENTION=0` selects reconstruction for a separate comparison.
 
 `setup_qwen_local.sh` applies the README's masking/image-token/frame patches,
 backs up modified dependency files as `*.qwen-original`, and checks CUDA FP16 and imports.
@@ -116,8 +116,8 @@ that need a ChartQA accuracy evaluation; they do not guarantee a score improveme
 `CE_TEXT_MIN=0 CE_RECENT_FIRST=0` restores the old text policy under normal budgets;
 strict budget enforcement still applies to infeasible ranks and tiny budgets.
 
-Run the three arms on the same GPU and dataset: original allocator/text policy,
-allocator change alone, and allocator plus text policy. Use independent output folders:
+Run the five arms on the same GPU and dataset: original allocator/text policy,
+allocator change alone, allocator plus text policy, visual selection, and all four changes. Use independent output folders:
 
 ```bash
 NUM_SAMPLES=50 OUTPUT_ROOT=runs/ce-ab bash scripts/ab_compress_evict.sh
@@ -132,3 +132,40 @@ compare latency separately from the text-policy arm, whose outputs may change.
 memory). It is normal for reserved memory to rise when caching is enabled.
 Accuracy runs use the existing lmms-eval seeds and natural stopping; profile forces
 16 output tokens and must not be used as an accuracy score.
+
+## Visual selection and direct factor attention
+
+Defaults on `ce-visual-factor-attention`:
+
+- `CE_VISUAL_KEEP_RATIO=0.5`: select half of the valid visual sequence width per layer,
+  shared across KV heads. A rectangular batch can contain invalid filler positions;
+  these remain masked and still count toward stored memory.
+- `CE_VISUAL_COVERAGE=0.25`: allocate a quarter of selected slots to positions spread
+  uniformly in the original visual-token order. Fill the remaining slots by the mean
+  attention from valid text queries (normalized by the causal query count). This is
+  sequence coverage, not a claim about a known 2D grid or semantic region diversity.
+  Without attention scores, use uniform coverage for all slots.
+- `CE_FACTOR_ATTENTION=1`: patched eager attention consumes the selected visual K/V
+  factors directly. Query heads are grouped by KV head, visual and text logits share
+  one softmax, and the output is computed without reconstructing full visual KV.
+  Keys remain compressed after RoPE. Non-eager backends use reconstruction instead.
+
+When selection is active, automatic ranks use the visual byte budget remaining after
+text reservation, capped at the selected matrix dimensions. Explicit K/V ranks are
+still honored subject to the strict total memory budget. This trades fewer visual
+positions for a stronger approximation on retained positions; tune the keep ratio
+and text reservation on validation data before claiming improved accuracy or speed.
+
+Use `CE_VISUAL_KEEP_RATIO=1 CE_FACTOR_ATTENTION=0` to reproduce the first branch.
+The ablation script forces these settings in its first three arms. It enables
+selection only in `visual_selection`, then also factor attention in `all_four`.
+Set `ABLATION_VISUAL_KEEP_RATIO` to change the selection ratio for both final arms.
+Compare `visual_selection` with `all_four` to isolate the factor implementation;
+floating-point reassociation may cause small numerical differences in FP16/BF16.
+
+Validation performed locally: CPU tensor comparisons against independently
+reconstructed dense attention (GQA, FP32/FP16/BF16, per-head padding and chunk
+causality), and multi-step decode comparisons for tiny Llama, Qwen2, Qwen3-VL and
+Qwen2.5-VL models. Tests assert that factor decode never reconstructs visual KV.
+CUDA latency, peak device memory and ChartQA accuracy require the GPU ablation
+commands above; local CPU tests do not establish those improvements.

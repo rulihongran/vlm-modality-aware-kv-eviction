@@ -1,4 +1,4 @@
-from utils.kv_attention import compressed_attention_mask
+from utils.kv_attention import compressed_attention_mask, factor_attention_layer
 
 import torch
 import torch.nn as nn
@@ -60,8 +60,11 @@ def qwen2_5_vl_attn_forward(
         query_states, key_states, cos, sin, self.rope_scaling["mrope_section"]
     )
 
+    factor_layer = (factor_attention_layer(past_key_values, self.layer_idx)
+                    if self.config._attn_implementation == "eager" else None)
     if past_key_values is not None:
         cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}  # Specific to RoPE models
+        cache_kwargs["factor_attention"] = factor_layer is not None
         key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx, cache_kwargs)
 
     padding_mask = kwargs.pop("kv_attention_mask", None)
@@ -75,6 +78,8 @@ def qwen2_5_vl_attn_forward(
     attention_interface: Callable = eager_attention_forward_with_dynamic_mask
     if self.config._attn_implementation != "eager":
         attention_interface = ALL_ATTENTION_FUNCTIONS[self.config._attn_implementation]
+    if factor_layer is not None:
+        attention_interface = factor_layer.attention_forward
 
     attn_output, attn_weights = attention_interface(
         self,

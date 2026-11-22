@@ -1,4 +1,4 @@
-from utils.kv_attention import compressed_attention_mask
+from utils.kv_attention import compressed_attention_mask, factor_attention_layer
 
 from typing import Callable, Optional, Union
 
@@ -72,9 +72,12 @@ def qwen3_vl_text_attention_forward(
     cos, sin = position_embeddings
     query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
+    factor_layer = (factor_attention_layer(past_key_values, self.layer_idx)
+                    if self.config._attn_implementation == "eager" else None)
     if past_key_values is not None:
         # sin and cos are specific to RoPE models; cache_position needed for the static cache
         cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
+        cache_kwargs["factor_attention"] = factor_layer is not None
         key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx, cache_kwargs)
 
     padding_mask = kwargs.pop("kv_attention_mask", None)
@@ -88,6 +91,8 @@ def qwen3_vl_text_attention_forward(
     attention_interface: Callable = eager_attention_forward_with_dynamic_mask
     if self.config._attn_implementation != "eager":
         attention_interface = ALL_ATTENTION_FUNCTIONS[self.config._attn_implementation]
+    if factor_layer is not None:
+        attention_interface = factor_layer.attention_forward
 
     attn_output, attn_weights = attention_interface(
         self,
