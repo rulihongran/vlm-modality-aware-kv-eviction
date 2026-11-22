@@ -51,6 +51,11 @@ class BaseKVCache:
     def recent_window(self, budget):
         return 0
 
+    def retention_counts(self, budget):
+        num_sink = min(self.start_size, max(budget - 1, 0))
+        num_recent = min(max(self.recent_window(budget), 1), budget - num_sink)
+        return num_sink, num_recent
+
     def init_layer_state(self, idx, k, v, reduced):
         """Prefill: build per-token state of a layer from its reduced prefill attention."""
         bsz, num_kv_heads, seq_len, _ = k.shape
@@ -175,8 +180,7 @@ class BaseKVCache:
         bsz, num_kv_heads, seq_len = scores.shape
         device = scores.device
         # Reserve a recent slot even when sinks would otherwise consume the budget.
-        num_sink = min(self.start_size, max(budget - 1, 0))
-        num_recent = min(max(self.recent_window(budget), 1), budget - num_sink)
+        num_sink, num_recent = self.retention_counts(budget)
         if valid is None:
             valid = torch.ones_like(scores, dtype=torch.bool)
         sink = valid & (valid.long().cumsum(-1) <= num_sink)

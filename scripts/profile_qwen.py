@@ -27,11 +27,14 @@ Metrics
 import argparse
 import csv
 import functools
+import hashlib
+import json
 import os
 import statistics
 import sys
 import time
 import types
+import subprocess
 from pathlib import Path
 
 # Must be set before importing the patches: generate_patches only imports kv_caches when MODEL_TYPE is set.
@@ -152,6 +155,7 @@ def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, s
     torch.cuda.synchronize()
     e2e = time.perf_counter() - start
     peak_gpu = torch.cuda.max_memory_allocated()
+    peak_reserved = torch.cuda.max_memory_reserved()
 
     prompt_len = inputs["input_ids"].shape[1]
     num_tokens = out.sequences.shape[1] - prompt_len
@@ -167,10 +171,14 @@ def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, s
         "kv_full_mib": kv_full / MIB,
         "kv_ratio": max(kv_log) / kv_full,
         "peak_gpu_mib": peak_gpu / MIB,
+        "peak_reserved_mib": peak_reserved / MIB,
         "e2e_s": e2e,
         "ttft_s": first - start,
         "decode_tok_s": (num_tokens - 1) / (last - first) if num_tokens > 1 else float("nan"),
         "e2e_tok_s": num_tokens / e2e,
+        "output_sha256": hashlib.sha256(
+            json.dumps(out.sequences[:, prompt_len:].tolist()).encode()
+        ).hexdigest(),
     }
 
 
@@ -184,6 +192,7 @@ def parse_args():
     parser.add_argument("--num-samples", type=int, default=50)
     parser.add_argument("--gen-tokens", type=int, default=16, help="tokens generated per sample (fixed)")
     parser.add_argument("--warmup", type=int, default=2, help="untimed runs before each (method, ratio)")
+    parser.add_argument("--seed", type=int, default=1234, help="SVD seed is seed + sample index for every config")
     parser.add_argument("--methods", default="full streamingllm h2o snapkv dual_scored compress_evict",
                         help="space or comma separated")
     parser.add_argument("--ratios", default="0.95 0.5", help="space or comma separated; ignored for full")
@@ -206,6 +215,13 @@ def main():
         )
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "args": vars(args), "torch": torch.__version__,
+        "git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "environment": {k: v for k, v in os.environ.items()
+                        if k.startswith("CE_") or k in ("KV_EMPTY_CACHE_EACH_STEP", "OMP_NUM_THREADS")},
+    }
+    (out_dir / "config.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
     patch_qwen3_vl()
     model = Qwen3VLForConditionalGeneration.from_pretrained(
@@ -242,8 +258,10 @@ def main():
         run = functools.partial(profile_one, model, gen_tokens=args.gen_tokens, image_token_id=model.config.image_token_id,
                                 kv_bytes_per_token=kv_bytes_per_token, stock_generate=method in FULL)
         for _ in range(args.warmup):
+            torch.manual_seed(args.seed)
             run(samples[0][0])
         for index, (inputs, prep) in enumerate(samples):
+            torch.manual_seed(args.seed + index)
             result = run(inputs)
             rows.append({"method": method, "ratio": ratio, "sample": index, "preprocess_s": prep, **result})
         done = rows[-len(samples):]
@@ -259,7 +277,7 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    metrics = [k for k in rows[0] if k not in ("method", "ratio", "sample")]
+    metrics = [k for k in rows[0] if k not in ("method", "ratio", "sample", "output_sha256")]
     summary = []
     for method, ratio in configs:
         group = [r for r in rows if r["method"] == method and r["ratio"] == ratio]

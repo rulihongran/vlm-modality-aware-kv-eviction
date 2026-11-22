@@ -76,23 +76,28 @@ class CompressEvictKVCache(BaseKVCache):
 
     Budget: the memory stays equal to an eviction method's budget of int(N * (1 - ratio)) tokens. Visual
     factors cost (Tv + Hkv * D) * (Rk + Rv) / (2 * Hkv * D) token-equivalents; text gets the rest.
-    `rank=None` picks the rank so that visual memory is Tv * (1 - ratio), i.e. both modalities are
-    compressed by the same ratio.
+    Automatic ranks start from proportional compression, then shrink to reserve text slots.
+    The text reservation is capped at half the total budget so visuals retain a useful share.
     """
 
     def __init__(self, rank_k=None, rank_v=None, cross_ratio=0.5, recent_size=8,
-                 svd="lowrank", svd_oversample=10, svd_niter=2, **kwargs):
+                 svd="lowrank", svd_oversample=10, svd_niter=2,
+                 text_min=32, recent_first=True, **kwargs):
         super().__init__(**kwargs)
         if svd not in ("exact", "lowrank"):
             raise ValueError("svd must be 'exact' or 'lowrank'")
         if svd_oversample < 0 or svd_niter < 0:
             raise ValueError("svd_oversample and svd_niter must be nonnegative")
+        if text_min < 0 or recent_size < 0:
+            raise ValueError("text_min and recent_size must be nonnegative")
         self.rank_k, self.rank_v = rank_k, rank_v
         self.cross_ratio = cross_ratio
         self.recent_size = recent_size
         self.svd = svd
         self.svd_oversample = svd_oversample
         self.svd_niter = svd_niter
+        self.text_min = text_min
+        self.recent_first = recent_first
 
         layers = [None] * self.layer_num
         self.txt_sum, self.txt_cnt, self.vis_sum, self.vis_cnt = (list(layers) for _ in range(4))
@@ -102,6 +107,16 @@ class CompressEvictKVCache(BaseKVCache):
 
     def recent_window(self, budget):
         return self.recent_size
+
+    def retention_counts(self, budget):
+        if not self.recent_first:
+            return super().retention_counts(budget)
+        recent = min(max(self.recent_size, 1), budget)
+        return min(self.start_size, budget - recent), recent
+
+    def reserved_text(self, num_text, budget):
+        # Reserve one future decode slot even for an image-only prompt.
+        return max(1, min(num_text, self.text_min, budget // 2))
 
     # ---------------------------------------------------------------- scoring
 
@@ -137,6 +152,17 @@ class CompressEvictKVCache(BaseKVCache):
         rank_v = auto if self.rank_v is None else self.rank_v
         limit = min(num_vis, width)
         return max(1, min(rank_k, limit)), max(1, min(rank_v, limit))
+
+    def _fit_ranks(self, num_vis, width, visual_budget):
+        """Fit both factors to the remaining byte budget, including explicit rank requests."""
+        rank_k, rank_v = self._ranks(num_vis, width)
+        max_sum = (2 * width * visual_budget) // (num_vis + width)
+        if max_sum < 2:
+            return 0, 0
+        if rank_k + rank_v > max_sum:
+            rank_k = max(1, min(rank_k, math.floor(max_sum * rank_k / (rank_k + rank_v))))
+            rank_v = min(rank_v, max_sum - rank_k)
+        return rank_k, rank_v
 
     def _low_rank(self, x, rank):
         """x [B, Tv, W] -> (coef [B, Tv, R] scaled by singular values, basis [B, R, W])."""
@@ -200,6 +226,15 @@ class CompressEvictKVCache(BaseKVCache):
             # Visual: keep all, store low-rank factors of the head-merged matrix.
             num_vis = vis_idx.shape[-1]
             vis_k = vis_v = None
+            reserve = self.reserved_text(txt_idx.shape[-1], budget)
+            min_visual_cost = math.ceil((num_vis + width) / width)
+            if num_vis and min_visual_cost < budget:
+                reserve = min(reserve, budget - min_visual_cost)
+            rank_k, rank_v = self._fit_ranks(num_vis, width, budget - reserve) if num_vis else (0, 0)
+            if num_vis and rank_k == 0:
+                # Even rank one cannot fit: keep text rather than silently exceed the budget.
+                vis_idx, vis_ok = vis_idx[:, :0], vis_ok[:, :0]
+                num_vis = 0
             if num_vis > 0:
                 rows = vis_idx[:, None, :, None].expand(-1, num_kv_heads, -1, head_dim)
                 keep = vis_ok[:, None, :, None]
@@ -207,7 +242,6 @@ class CompressEvictKVCache(BaseKVCache):
                 def merged(x):
                     return (x.gather(-2, rows) * keep).transpose(1, 2).reshape(bsz, num_vis, width)
 
-                rank_k, rank_v = self._ranks(num_vis, width)
                 vis_k, vis_v = self._low_rank(merged(k), rank_k), self._low_rank(merged(v), rank_v)
                 self.visual_cost[idx] = math.ceil((num_vis + width) * (rank_k + rank_v) / (2 * width))
             self.vis_pos[idx] = vis_idx[:, None, :].expand(-1, num_kv_heads, -1)

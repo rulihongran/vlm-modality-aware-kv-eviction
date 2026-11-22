@@ -62,6 +62,8 @@ def _method_kwargs(method):
             rank_v=None if rank_v == "auto" else int(rank_v),
             cross_ratio=float(os.environ.get("CE_CROSS_RATIO", 0.5)),  # weight of visual-query attention
             recent_size=int(os.environ.get("CE_RECENT", 8)),
+            text_min=int(os.environ.get("CE_TEXT_MIN", 32)),
+            recent_first=os.environ.get("CE_RECENT_FIRST", "1") == "1",
             svd=os.environ.get("CE_SVD", "lowrank"),  # "exact" or "lowrank" (randomized)
             svd_oversample=int(os.environ.get("CE_SVD_OVERSAMPLE", 10)),
             svd_niter=int(os.environ.get("CE_SVD_NITER", 2)),

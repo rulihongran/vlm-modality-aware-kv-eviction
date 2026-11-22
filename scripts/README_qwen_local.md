@@ -99,3 +99,36 @@ Validation performed on this instance:
   so lmms-eval propagates failures instead of logging them and exiting successfully.
 
 The full sweep and the other three datasets have not been evaluated here.
+
+## Compress-evict allocator and text-budget ablation
+
+The default no longer calls `torch.cuda.empty_cache()` after each generated token.
+Set `KV_EMPTY_CACHE_EACH_STEP=1` to restore that allocator behavior for A/B testing.
+This switch applies to all eviction methods, and does not change their selection policy.
+
+Compress-evict reserves up to `CE_TEXT_MIN=32` text slots, capped at half the total
+KV budget and the available text count. Visual ranks (including explicit rank requests)
+are reduced to fit the remaining budget. If necessary, the reservation shrinks to fit
+rank-one visuals plus at least one text token; if that is impossible, visuals are dropped.
+`CE_RECENT_FIRST=1` allocates the recent window before sinks, so tiny text budgets
+retain the latest context instead of mostly system-prefix tokens. These are heuristics
+that need a ChartQA accuracy evaluation; they do not guarantee a score improvement.
+`CE_TEXT_MIN=0 CE_RECENT_FIRST=0` restores the old text policy under normal budgets;
+strict budget enforcement still applies to infeasible ranks and tiny budgets.
+
+Run the three arms on the same GPU and dataset: original allocator/text policy,
+allocator change alone, and allocator plus text policy. Use independent output folders:
+
+```bash
+NUM_SAMPLES=50 OUTPUT_ROOT=runs/ce-ab bash scripts/ab_compress_evict.sh
+MODE=accuracy LIMIT=200 OUTPUT_ROOT=runs/ce-ab-accuracy bash scripts/ab_compress_evict.sh
+```
+
+Profile resets the SVD RNG to `--seed + sample_index` for every configuration,
+records the commit/environment in `config.json`, and records output token hashes in
+`samples.csv`. Compare baseline versus allocator hashes to check unchanged outputs;
+compare latency separately from the text-policy arm, whose outputs may change.
+`peak_reserved_mib` reports allocator reservations alongside `peak_gpu_mib` (allocated
+memory). It is normal for reserved memory to rise when caching is enabled.
+Accuracy runs use the existing lmms-eval seeds and natural stopping; profile forces
+16 output tokens and must not be used as an accuracy score.

@@ -1,6 +1,7 @@
 """CompressEvictKVCache. Run: python -m unittest discover -s tests -v"""
 
 import types
+import os
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +20,35 @@ def kv(n, heads=2, dim=8):
 class CompressionTests(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(0)
+
+    def test_high_pruning_reserves_text_without_exceeding_memory(self):
+        ids = prompt(num_pre=4, grid=18, num_post=40)
+        n = ids.shape[-1]
+        for requested_rank in (None, 9999):
+            method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.95,
+                                         rank_k=requested_rank, rank_v=requested_rank)
+            cache = method([kv(n, heads=8, dim=128)], n, None, ids)
+            budget = int(n * .05 + 1e-6)
+            self.assertGreaterEqual(cache.layers[0].keys.shape[-2], budget // 2)
+            self.assertLessEqual(cache.layers[0].stored_elements(), budget * 2 * 8 * 128)
+
+    def test_tiny_text_budgets_prioritize_recent_over_sinks(self):
+        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG)
+        scores = torch.zeros(2, 2, 20)
+        valid = torch.ones_like(scores, dtype=torch.bool)
+        valid[0, :, :3] = False
+        for budget in (1, 2, 4, 8):
+            keep = method._select(scores, budget, valid)
+            self.assertEqual(keep[0, 0].tolist(), list(range(20 - budget, 20)))
+
+    def test_unaffordable_visual_factors_do_not_overflow_tiny_budget(self):
+        ids = prompt()
+        n = ids.shape[-1]
+        method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=1 - 1 / n)
+        cache = method([kv(n)], n, None, ids)
+        self.assertEqual(cache.layers[0].num_visual, 0)
+        self.assertEqual(cache.layers[0].keys.shape[-2], 1)
+        self.assertEqual(method.token_pos[0][0, 0, -1], n - 1)
 
     def test_randomized_svd_preserves_rank_and_near_optimal_error(self):
         # A decaying spectrum exercises truncation (unlike the tiny full-rank cases).
@@ -116,7 +146,8 @@ class CompressionTests(unittest.TestCase):
         attn = logits.masked_fill(torch.ones(n, n).triu(1).bool(), -float("inf")).softmax(-1)
         for cross_ratio, high, low in ((1.0, 1, 2), (0.0, 2, 1)):
             with self.subTest(cross_ratio=cross_ratio):
-                method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.5, cross_ratio=cross_ratio)
+                method = CompressEvictKVCache(layer_num=1, image_token_id=IMG, ratio=.5,
+                                             cross_ratio=cross_ratio, recent_size=2)
                 method([kv(n)], n, [attn], ids)
                 scores = method.text_scores(0)
                 pos = method.token_pos[0]
@@ -159,6 +190,20 @@ class CompressEvictIntegrationTests(unittest.TestCase):
     def setUpClass(cls):
         torch.manual_seed(7)
         torch.set_num_threads(1)
+
+    @torch.no_grad()
+    def test_empty_cache_ab_preserves_generation(self):
+        model = tiny_llama()
+        model.generate = types.MethodType(generate_patches.generate, model)
+        outputs = []
+        for enabled in ("0", "1"):
+            method = CompressEvictKVCache(layer_num=2, image_token_id=IMG, ratio=.5, svd="exact")
+            with patch.dict(os.environ, {"KV_EMPTY_CACHE_EACH_STEP": enabled}), \
+                    patch.object(generate_patches, "get_kv_cache", return_value=method), \
+                    patch("torch.cuda.empty_cache") as empty:
+                outputs.append(model.generate(prompt(), max_new_tokens=4, do_sample=False))
+                self.assertEqual(empty.call_count, 4 if enabled == "1" else 0)
+        torch.testing.assert_close(outputs[0], outputs[1])
 
     @torch.no_grad()
     def test_online_prefill_matches_offline(self):

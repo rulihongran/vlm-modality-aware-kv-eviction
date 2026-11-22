@@ -106,6 +106,7 @@ def _sample(
 
     num_generated_tokens = 0
     max_generated_tokens = int(os.environ.get("MAX_GENERATED_TOKENS", "10000"))
+    empty_cache_each_step = os.environ.get("KV_EMPTY_CACHE_EACH_STEP", "0") == "1"
     while self._has_unfinished_sequences(this_peer_finished, synced_gpus, device=input_ids.device):
         # prepare model inputs
         model_inputs = self.prepare_inputs_for_generation(input_ids, **model_kwargs)
@@ -149,7 +150,8 @@ def _sample(
                 attention_mask=kv_attention_mask,
             )
             model_kwargs["past_key_values"] = past_key_values
-            torch.cuda.empty_cache()
+            if empty_cache_each_step:
+                torch.cuda.empty_cache()
 
         if synced_gpus and this_peer_finished:
             continue
