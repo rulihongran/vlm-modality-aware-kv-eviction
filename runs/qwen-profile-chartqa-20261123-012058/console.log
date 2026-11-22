@@ -1,0 +1,20 @@
+
+libgomp: Invalid value for environment variable OMP_NUM_THREADS
+Error.  nthreads must be a positive integer
+libgomp: Invalid value for environment variable OMP_NUM_THREADS
+Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s]Loading checkpoint shards:  25%|██▌       | 1/4 [00:02<00:06,  2.02s/it]Loading checkpoint shards:  50%|█████     | 2/4 [00:04<00:04,  2.03s/it]Loading checkpoint shards:  75%|███████▌  | 3/4 [00:06<00:02,  2.04s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:07<00:00,  1.71s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:07<00:00,  1.83s/it]
+GPU=Tesla V100-PCIE-32GB weights=16725 MiB full KV=144 KiB/token
+chartqa: 50 samples, prompt tokens 246-690
+           full ratio=0.0  KV=   55.9 MiB (100.0% of full)  e2e= 1.201s  TTFT= 0.209s  decode=  15.1 tok/s
+[32m+++ Using streamingllm KV cache, prune_ratio=0.95, {'start_size': 4} +++[0m
+   streamingllm ratio=0.95 KV=    2.7 MiB ( 4.9% of full)  e2e= 1.819s  TTFT= 0.224s  decode=   9.4 tok/s
+   streamingllm ratio=0.5  KV=   27.9 MiB (49.9% of full)  e2e= 1.801s  TTFT= 0.229s  decode=   9.6 tok/s
+            h2o ratio=0.95 KV=    2.7 MiB ( 4.9% of full)  e2e= 2.033s  TTFT= 0.243s  decode=   8.4 tok/s
+            h2o ratio=0.5  KV=   27.9 MiB (49.9% of full)  e2e= 1.949s  TTFT= 0.247s  decode=   8.8 tok/s
+         snapkv ratio=0.95 KV=    2.7 MiB ( 4.9% of full)  e2e= 1.805s  TTFT= 0.227s  decode=   9.5 tok/s
+         snapkv ratio=0.5  KV=   27.9 MiB (49.9% of full)  e2e= 1.924s  TTFT= 0.246s  decode=   9.0 tok/s
+    dual_scored ratio=0.95 KV=    2.7 MiB ( 4.9% of full)  e2e= 3.115s  TTFT= 0.365s  decode=   5.5 tok/s
+    dual_scored ratio=0.5  KV=   27.9 MiB (49.9% of full)  e2e= 2.792s  TTFT= 0.395s  decode=   6.3 tok/s
+ compress_evict ratio=0.95 KV=    2.7 MiB ( 4.8% of full)  e2e= 2.397s  TTFT= 0.455s  decode=   7.7 tok/s
+ compress_evict ratio=0.5  KV=   27.9 MiB (49.8% of full)  e2e= 2.841s  TTFT= 0.920s  decode=   7.8 tok/s
+Wrote /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-chartqa-20261123-012058/samples.csv and /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-chartqa-20261123-012058/summary.csv
