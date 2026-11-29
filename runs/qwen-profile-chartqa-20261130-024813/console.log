@@ -1,0 +1,16 @@
+Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s]Loading checkpoint shards:  25%|██▌       | 1/4 [00:02<00:06,  2.22s/it]Loading checkpoint shards:  50%|█████     | 2/4 [00:04<00:04,  2.15s/it]Loading checkpoint shards:  75%|███████▌  | 3/4 [00:06<00:02,  2.09s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:07<00:00,  1.71s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:07<00:00,  1.86s/it]
+GPU=Tesla V100-PCIE-32GB weights=16725 MiB full KV=144 KiB/token
+chartqa: 50 samples, prompt tokens 246-690
+           full ratio=0.0  KV=   55.9 MiB (100.0% of full)  e2e= 1.304s  TTFT= 0.214s  decode=  13.8 tok/s
+[32m+++ Using streamingllm KV cache, prune_ratio=0.95, {'start_size': 4} +++[0m
+   streamingllm ratio=0.95 KV=    2.7 MiB ( 4.9% of full)  e2e= 1.992s  TTFT= 0.226s  decode=   8.5 tok/s
+   streamingllm ratio=0.5  KV=   27.9 MiB (49.9% of full)  e2e= 1.871s  TTFT= 0.227s  decode=   9.1 tok/s
+            h2o ratio=0.95 KV=    2.7 MiB ( 4.9% of full)  e2e= 2.235s  TTFT= 0.246s  decode=   7.6 tok/s
+            h2o ratio=0.5  KV=   27.9 MiB (49.9% of full)  e2e= 2.033s  TTFT= 0.245s  decode=   8.4 tok/s
+         snapkv ratio=0.95 KV=    2.7 MiB ( 4.9% of full)  e2e= 1.994s  TTFT= 0.230s  decode=   8.5 tok/s
+         snapkv ratio=0.5  KV=   27.9 MiB (49.9% of full)  e2e= 1.985s  TTFT= 0.244s  decode=   8.6 tok/s
+    dual_scored ratio=0.95 KV=    2.7 MiB ( 4.9% of full)  e2e= 3.458s  TTFT= 0.381s  decode=   4.9 tok/s
+    dual_scored ratio=0.5  KV=   27.9 MiB (49.9% of full)  e2e= 3.004s  TTFT= 0.410s  decode=   5.8 tok/s
+ compress_evict ratio=0.95 KV=    2.7 MiB ( 4.8% of full)  e2e= 2.757s  TTFT= 0.506s  decode=   6.7 tok/s
+ compress_evict ratio=0.5  KV=   27.9 MiB (49.8% of full)  e2e= 3.156s  TTFT= 1.009s  decode=   7.0 tok/s
+Wrote /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-chartqa-20261130-024813/samples.csv and /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-chartqa-20261130-024813/summary.csv
