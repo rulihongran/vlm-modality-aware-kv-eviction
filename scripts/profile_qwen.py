@@ -6,8 +6,12 @@ fixed number of generated tokens, so the numbers are directly comparable.
 Usually launched through scripts/profile_qwen_chartqa.sh (-> scripts/profile_qwen_local.sh). Directly:
     python scripts/profile_qwen.py --ckpt /path/to/Qwen3-VL-8B-Instruct --task chartqa --num-samples 50
 
-The `full` baseline uses the stock transformers generate(): the patched one returns every layer's full
-attention map on each step even without a KV method, which would inflate the baseline's time and memory.
+The `full` baseline uses the stock transformers generate(). `full_patched` is the same full cache run through
+the patched generate() the KV methods use, so (method - full_patched) isolates the eviction cost from the
+framework overhead of the patched loop.
+
+KV savings only show up in decode once the KV is a sizable share of the memory traffic: use a long prompt
+and many generated tokens (scripts/profile_qwen_long.sh), not ChartQA's ~400 tokens / 16 tokens.
 
 Per-sample rows are written to <out>/samples.csv and per-(method, ratio) means to <out>/summary.csv.
 
@@ -17,6 +21,12 @@ Metrics
   kv_full_mib           KV the full cache would hold for prompt + generated tokens
   kv_ratio              kv_peak / kv_full
   peak_gpu_mib          torch.cuda.max_memory_allocated during generate (weights + KV + activations)
+  prefill_peak_gpu_mib  peak allocated up to the first token (vision encoder + prefill + first eviction)
+  decode_peak_gpu_mib   peak allocated over decode steps 2..T, once the uncompressed prefill cache is freed
+  decode_peak_reserved_mib  same, for the caching allocator's reserved memory
+  decode_over_weights_mib   decode_peak_gpu - weights: KV + decode activations, the part eviction can shrink
+  tpot_ms               mean time per output token over decode steps (1 / decode_tok_s, in ms)
+  tpot_last_ms          mean time per output token over the last quarter of steps (largest cache)
   e2e_s                 generate() wall time: prefill + all decode steps + eviction overhead
   ttft_s                time to first token (prefill + first eviction)
   decode_tok_s          (tokens - 1) / time between the first and last token
@@ -68,6 +78,7 @@ TASKS = {
 }
 MIB = 2**20
 FULL = ("full", "none")
+NO_EVICTION = FULL + ("full_patched",)
 
 
 # ---------------------------------------------------------------- KV accounting
@@ -101,14 +112,23 @@ BaseKVCache.__call__ = _logged_call
 
 
 class TokenTimer:
-    """Streamer that timestamps every generated token. `.cpu()` in the decode loop syncs the GPU."""
+    """Streamer that timestamps every generated token and records the peak memory of each step.
+
+    put() runs after a step's forward and eviction, and `.cpu()` in the decode loop has synced the GPU.
+    step_peaks[i] is the peak over the interval that ends with token i: [0] covers vision + prefill. When
+    token 0 is put, the uncompressed prefill cache is still referenced by that step's outputs (freed right
+    after put), so [1] still includes it; [2:] are the steady-state decode steps.
+    """
 
     def __init__(self):
         self.times = []
+        self.step_peaks = []  # (max allocated, max reserved) bytes
 
     def put(self, value):
         if value.dim() == 1:  # the prompt is put once as [B, N]; generated tokens as [B]
             self.times.append(time.perf_counter())
+            self.step_peaks.append((torch.cuda.max_memory_allocated(), torch.cuda.max_memory_reserved()))
+            torch.cuda.reset_peak_memory_stats()
 
     def end(self):
         pass
@@ -134,7 +154,7 @@ def build_inputs(processor, doc, post_prompt, min_pixels, max_pixels):
 # ---------------------------------------------------------------- one measurement
 
 
-def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, stock_generate=False):
+def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, weights_bytes, stock_generate=False):
     KV_LOG.clear()
     generate_fn = types.MethodType(type(model).generate, model) if stock_generate else model.generate
     timer = TokenTimer()
@@ -154,14 +174,20 @@ def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, s
     )
     torch.cuda.synchronize()
     e2e = time.perf_counter() - start
-    peak_gpu = torch.cuda.max_memory_allocated()
-    peak_reserved = torch.cuda.max_memory_reserved()
+    peaks = timer.step_peaks + [(torch.cuda.max_memory_allocated(), torch.cuda.max_memory_reserved())]
+    peak_gpu = max(p[0] for p in peaks)
+    peak_reserved = max(p[1] for p in peaks)
+    decode_peaks = peaks[2:]  # see TokenTimer; the trailing entry covers the tail after the last token
+    decode_peak = max(p[0] for p in decode_peaks) if len(decode_peaks) > 1 else float("nan")
+    decode_reserved = max(p[1] for p in decode_peaks) if len(decode_peaks) > 1 else float("nan")
 
     prompt_len = inputs["input_ids"].shape[1]
     num_tokens = out.sequences.shape[1] - prompt_len
     kv_log = KV_LOG[:] or [cache_bytes(out.past_key_values)]  # full cache: no eviction calls
     kv_full = (prompt_len + num_tokens - 1) * kv_bytes_per_token  # the last token's KV is never stored
     first, last = timer.times[0], timer.times[-1]
+    steps = [b - a for a, b in zip(timer.times, timer.times[1:])]
+    tail = steps[-max(len(steps) // 4, 1):]
     return {
         "prompt_tokens": prompt_len,
         "visual_tokens": int((inputs["input_ids"] == image_token_id).sum()),
@@ -172,9 +198,15 @@ def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, s
         "kv_ratio": max(kv_log) / kv_full,
         "peak_gpu_mib": peak_gpu / MIB,
         "peak_reserved_mib": peak_reserved / MIB,
+        "prefill_peak_gpu_mib": timer.step_peaks[0][0] / MIB,
+        "decode_peak_gpu_mib": decode_peak / MIB,
+        "decode_peak_reserved_mib": decode_reserved / MIB,
+        "decode_over_weights_mib": (decode_peak - weights_bytes) / MIB,
         "e2e_s": e2e,
         "ttft_s": first - start,
         "decode_tok_s": (num_tokens - 1) / (last - first) if num_tokens > 1 else float("nan"),
+        "tpot_ms": 1000 * statistics.mean(steps) if steps else float("nan"),
+        "tpot_last_ms": 1000 * statistics.mean(tail) if steps else float("nan"),
         "e2e_tok_s": num_tokens / e2e,
         "output_sha256": hashlib.sha256(
             json.dumps(out.sequences[:, prompt_len:].tolist()).encode()
@@ -193,12 +225,15 @@ def parse_args():
     parser.add_argument("--gen-tokens", type=int, default=16, help="tokens generated per sample (fixed)")
     parser.add_argument("--warmup", type=int, default=2, help="untimed runs before each (method, ratio)")
     parser.add_argument("--seed", type=int, default=1234, help="SVD seed is seed + sample index for every config")
-    parser.add_argument("--methods", default="full streamingllm h2o snapkv dual_scored compress_evict",
-                        help="space or comma separated")
+    parser.add_argument("--methods", default="full full_patched streamingllm h2o snapkv dual_scored compress_evict",
+                        help="space or comma separated; full_patched = full cache through the patched generate()")
     parser.add_argument("--ratios", default="0.95 0.5", help="space or comma separated; ignored for full")
     parser.add_argument("--dtype", default=os.environ.get("MODEL_DTYPE", "float16"), choices=["float16", "bfloat16"])
     parser.add_argument("--min-pixels", type=int, default=256 * 28 * 28)
     parser.add_argument("--max-pixels", type=int, default=1605632)
+    parser.add_argument("--vision-attn", default="eager", choices=["eager", "sdpa"],
+                        help="attention of the vision encoder only (the LLM stays eager, as the KV methods need); "
+                             "eager vision attention runs out of memory on images with thousands of tokens")
     parser.add_argument("--out", default=os.environ.get("OUTPUT_ROOT", "./logs/profile"))
     args = parser.parse_args()
     if not args.ckpt:
@@ -227,13 +262,15 @@ def main():
     model = Qwen3VLForConditionalGeneration.from_pretrained(
         args.ckpt, dtype=getattr(torch, args.dtype), attn_implementation="eager", device_map="cuda:0"
     ).eval()
+    model.model.visual.config._attn_implementation = args.vision_attn
     model.generate = types.MethodType(generate, model)
     processor = AutoProcessor.from_pretrained(args.ckpt)
     text_cfg = model.config.text_config
     head_dim = getattr(text_cfg, "head_dim", None) or text_cfg.hidden_size // text_cfg.num_attention_heads
     element_size = torch.tensor([], dtype=getattr(torch, args.dtype)).element_size()
     kv_bytes_per_token = 2 * text_cfg.num_hidden_layers * text_cfg.num_key_value_heads * head_dim * element_size
-    weights_mib = torch.cuda.memory_allocated() / MIB
+    weights_bytes = torch.cuda.memory_allocated()
+    weights_mib = weights_bytes / MIB
     print(f"GPU={torch.cuda.get_device_name(0)} weights={weights_mib:.0f} MiB "
           f"full KV={kv_bytes_per_token / 1024:.0f} KiB/token", flush=True)
 
@@ -249,14 +286,16 @@ def main():
 
     configs = []
     for method in args.methods.replace(",", " ").split():
-        ratios = [0.0] if method in FULL else [float(r) for r in args.ratios.replace(",", " ").split()]
+        ratios = [0.0] if method in NO_EVICTION else [float(r) for r in args.ratios.replace(",", " ").split()]
         configs += [(method, ratio) for ratio in ratios]
 
     rows = []
     for method, ratio in configs:
-        os.environ["KV_CACHE_TYPE"], os.environ["PRUNE_RATIO"] = method, str(ratio)
+        os.environ["KV_CACHE_TYPE"] = "full" if method in NO_EVICTION else method
+        os.environ["PRUNE_RATIO"] = str(ratio)
         run = functools.partial(profile_one, model, gen_tokens=args.gen_tokens, image_token_id=model.config.image_token_id,
-                                kv_bytes_per_token=kv_bytes_per_token, stock_generate=method in FULL)
+                                kv_bytes_per_token=kv_bytes_per_token, weights_bytes=weights_bytes,
+                                stock_generate=method in FULL)
         for _ in range(args.warmup):
             torch.manual_seed(args.seed)
             run(samples[0][0])
@@ -270,7 +309,10 @@ def main():
               f"({statistics.mean(r['kv_ratio'] for r in done):5.1%} of full)  "
               f"e2e={statistics.mean(r['e2e_s'] for r in done):6.3f}s  "
               f"TTFT={statistics.mean(r['ttft_s'] for r in done):6.3f}s  "
-              f"decode={statistics.mean(r['decode_tok_s'] for r in done):6.1f} tok/s", flush=True)
+              f"TPOT={statistics.mean(r['tpot_ms'] for r in done):6.1f}ms "
+              f"(last {statistics.mean(r['tpot_last_ms'] for r in done):6.1f}ms)  "
+              f"decode peak={statistics.mean(r['decode_peak_gpu_mib'] for r in done):7.0f} MiB "
+              f"(+{statistics.mean(r['decode_over_weights_mib'] for r in done):6.0f} over weights)", flush=True)
 
     with open(out_dir / "samples.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
