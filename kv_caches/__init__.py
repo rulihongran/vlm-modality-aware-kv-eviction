@@ -4,6 +4,7 @@ from colorama import Fore, Style
 
 from .base import BaseKVCache
 from .compress_evict import CompressEvictKVCache
+from .compress_only import CompressOnlyKVCache
 from .dual_scored import DualScoredKVCache
 from .h2o import H2OCache
 from .snapkv import SnapKVCache
@@ -14,7 +15,8 @@ METHODS = {
     "h2o": H2OCache,
     "snapkv": SnapKVCache,
     "dual_scored": DualScoredKVCache,
-    "compress_evict": CompressEvictKVCache,
+    # This ablation branch replaces the runner's compress_evict implementation.
+    "compress_evict": CompressOnlyKVCache,
 }
 
 # model type -> (image_token_id, layer_num)
@@ -55,17 +57,11 @@ def _method_kwargs(method):
             recent_size=int(os.environ.get("DS_RECENT", 8)),
         )
     elif method == "compress_evict":
-        rank = os.environ.get("CE_RANK", "auto")  # "auto": visual memory = Tv * (1 - PRUNE_RATIO)
+        rank = os.environ.get("CE_RANK", "auto")  # Auto: all-token factors fit the shared budget.
         rank_k, rank_v = os.environ.get("CE_RANK_K", rank), os.environ.get("CE_RANK_V", rank)
         kwargs.update(
             rank_k=None if rank_k == "auto" else int(rank_k),
             rank_v=None if rank_v == "auto" else int(rank_v),
-            cross_ratio=float(os.environ.get("CE_CROSS_RATIO", 0.5)),  # weight of visual-query attention
-            recent_size=int(os.environ.get("CE_RECENT", 8)),
-            text_min=int(os.environ.get("CE_TEXT_MIN", 32)),
-            recent_first=os.environ.get("CE_RECENT_FIRST", "1") == "1",
-            visual_keep_ratio=float(os.environ.get("CE_VISUAL_KEEP_RATIO", 0.5)),
-            visual_coverage=float(os.environ.get("CE_VISUAL_COVERAGE", 0.25)),
             factor_attention=os.environ.get("CE_FACTOR_ATTENTION", "1") == "1",
             svd=os.environ.get("CE_SVD", "lowrank"),  # "exact" or "lowrank" (randomized)
             svd_oversample=int(os.environ.get("CE_SVD_OVERSAMPLE", 10)),
