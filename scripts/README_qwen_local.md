@@ -169,3 +169,31 @@ causality), and multi-step decode comparisons for tiny Llama, Qwen2, Qwen3-VL an
 Qwen2.5-VL models. Tests assert that factor decode never reconstructs visual KV.
 CUDA latency, peak device memory and ChartQA accuracy require the GPU ablation
 commands above; local CPU tests do not establish those improvements.
+
+### Visual keep-ratio ablation
+
+Run `CE_VISUAL_KEEP_RATIO` in `{1, 0.75, 0.5, 0.25}` on this visual-factor
+branch. The script runs only `compress_evict`, keeps factor attention enabled,
+and inherits all other CE settings unchanged across arms. It defaults to
+ChartQA accuracy at `prune=0.95` (four runs):
+
+```bash
+bash scripts/ablation_ce_visual_keep.sh
+
+# All four prune ratios (16 runs).
+RATIOS="0.5 0.8 0.9 0.95" bash scripts/ablation_ce_visual_keep.sh
+
+# Small accuracy pipeline check.
+LIMIT=2 bash scripts/ablation_ce_visual_keep.sh
+
+# Fixed-length latency / memory profiling, not an accuracy evaluation.
+MODE=profile NUM_SAMPLES=50 GEN_TOKENS=16 bash scripts/ablation_ce_visual_keep.sh
+```
+
+Outputs are separated under
+`runs/ce-visual-keep-<mode>-<timestamp>/keep_<ratio>/`; set `OUTPUT_ROOT` to
+override the common root. Extra command-line arguments pass through to the
+underlying accuracy/profile script. A keep ratio of 1 compresses all visual
+positions, while smaller values select a subset before compression. Automatic
+ranks change with the selection and storage budget, so this compares visual
+position/rank allocation at a common KV budget, not selection at a fixed rank.
