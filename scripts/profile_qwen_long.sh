@@ -14,11 +14,11 @@ export TASKS="${TASKS:-docvqa_val}"
 export IMAGE_MAX_TOKEN_NUM="${IMAGE_MAX_TOKEN_NUM:-4096}"
 export NUM_SAMPLES="${NUM_SAMPLES:-20}"
 export GEN_TOKENS="${GEN_TOKENS:-256}"
-export RATIOS="${RATIOS:-0.95 0.9 0.8 0.5}"
+export RATIOS="${RATIOS:-0.9 0.8}"
 export WARMUP="${WARMUP:-1}"
 # 1: re-score and evict after every decode step (as in the accuracy runs). 0: compress once after prefill and
 # decode on that cache (SnapKV / DAVID protocol), so decode pays no per-step eviction cost.
-export KV_DECODE_EVICT="${KV_DECODE_EVICT:-1}"
+export KV_DECODE_EVICT="${KV_DECODE_EVICT:-0}"
 export OUTPUT_ROOT="${OUTPUT_ROOT:-$project_dir/runs/qwen-profile-long-evict${KV_DECODE_EVICT}-$(date +%Y%m%d-%H%M%S)}"
 # One visual token covers a 32x32 patch (16px patches, 2x2 merge).
 exec bash "$project_dir/scripts/profile_qwen_local.sh" \
