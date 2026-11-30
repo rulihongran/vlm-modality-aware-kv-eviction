@@ -14,7 +14,7 @@ export TASKS="${TASKS:-docvqa_val}"
 export IMAGE_MAX_TOKEN_NUM="${IMAGE_MAX_TOKEN_NUM:-4096}"
 export NUM_SAMPLES="${NUM_SAMPLES:-20}"
 export GEN_TOKENS="${GEN_TOKENS:-256}"
-export RATIOS="${RATIOS:-0.9 0.5}"
+export RATIOS="${RATIOS:-0.95 0.9 0.8 0.5}"
 export WARMUP="${WARMUP:-1}"
 export OUTPUT_ROOT="${OUTPUT_ROOT:-$project_dir/runs/qwen-profile-long-$(date +%Y%m%d-%H%M%S)}"
 # One visual token covers a 32x32 patch (16px patches, 2x2 merge).

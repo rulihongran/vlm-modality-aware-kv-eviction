@@ -13,7 +13,7 @@ case "$mode" in
 esac
 ablation_root="${OUTPUT_ROOT:-$project_dir/runs/ce-visual-keep-$mode-$(date +%Y%m%d-%H%M%S)}"
 export METHODS=compress_evict
-export RATIOS="${RATIOS:-0.95}"
+export RATIOS="${RATIOS:-0.9 0.8}"
 export CE_FACTOR_ATTENTION=1
 
 for visual_keep in 1 0.75 0.5 0.25; do
