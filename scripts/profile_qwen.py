@@ -35,11 +35,22 @@ Metrics
   decode_tok_s          (tokens - 1) / time between the first and last token
   e2e_tok_s             tokens / e2e_s
   preprocess_s          CPU time for image resizing + tokenisation (not included in e2e_s)
+
+Operator-level report (--torch-profile N): after the timed runs of each (method, ratio), the first N samples
+are rerun under torch.profiler with --torch-profile-tokens generated tokens, and
+<out>/torch_profile/<method>_r<ratio>.txt gets
+  1. time per labelled region: model prefill / decode forwards and every KV-method function (kv::Class.fn),
+  2. GPU synchronisations (cudaStreamSynchronize, device-to-host copies such as .item() / .tolist()),
+  3. the top operators by self GPU time and by self CPU time.
+These runs are separate from the timed ones, which keep no profiler or labelling overhead.
+--torch-profile-only skips the timed runs; --torch-profile-trace also writes a Chrome / Perfetto trace.
 """
 
 import argparse
+import contextlib
 import csv
 import functools
+import inspect
 import hashlib
 import json
 import os
@@ -62,6 +73,9 @@ from qwen_vl_utils import process_vision_info  # noqa: E402
 from qwen_vl_utils import vision_process  # noqa: E402
 from transformers import AutoProcessor, Qwen3VLForConditionalGeneration  # noqa: E402
 
+import kv_caches.compress_evict as compress_evict_module  # noqa: E402
+import utils.model_qwen_patches as qwen_patches_module  # noqa: E402
+from kv_caches import METHODS  # noqa: E402
 from kv_caches.base import BaseKVCache  # noqa: E402
 from utils.generate_patches import generate  # noqa: E402
 from utils.model_qwen_patches import patch_qwen3_vl  # noqa: E402
@@ -222,6 +236,127 @@ def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, w
     }
 
 
+# ---------------------------------------------------------------- operator-level profile
+
+
+def _labelled(fn, label):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with torch.profiler.record_function(label):
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+@contextlib.contextmanager
+def labelled_regions(model):
+    """Temporarily wrap the KV methods' functions and the model forward in record_function ranges."""
+    patched = []
+
+    def patch(owner, name, value):
+        patched.append((owner, name, owner.__dict__[name] if isinstance(owner, type) else getattr(owner, name)))
+        setattr(owner, name, value)
+
+    classes = {BaseKVCache, compress_evict_module.LowRankVisualLayer, *METHODS.values()}
+    for cls in classes:
+        for name, attr in list(vars(cls).items()):
+            if name.startswith("__") and name != "__call__":
+                continue
+            label = f"kv::{cls.__name__}.{name}"
+            if isinstance(attr, staticmethod):
+                patch(cls, name, staticmethod(_labelled(attr.__func__, label)))
+            elif inspect.isfunction(attr):
+                patch(cls, name, _labelled(attr, label))
+    for module, name in ((qwen_patches_module, "compressed_attention_mask"),
+                         (compress_evict_module, "factorized_visual_attention")):
+        patch(module, name, _labelled(getattr(module, name), f"kv::{name}"))
+
+    forward = model.forward
+
+    def phase_forward(*args, **kwargs):
+        ids = kwargs.get("input_ids")
+        phase = "prefill" if ids is not None and ids.shape[-1] > 1 else "decode"
+        with torch.profiler.record_function(f"model::{phase}_forward"):
+            return forward(*args, **kwargs)
+
+    model.forward = phase_forward  # instance attribute, found before the class's forward by nn.Module.__call__
+    try:
+        yield
+    finally:
+        del model.forward
+        for owner, name, original in reversed(patched):
+            setattr(owner, name, original)
+
+
+SYNC_OPS = ("cudaStreamSynchronize", "cudaDeviceSynchronize", "cudaEventSynchronize", "aten::_local_scalar_dense",
+            "aten::item", "aten::nonzero", "Memcpy DtoH")
+
+
+def _device_us(event, self_only=False):
+    for name in (("self_device_time_total", "self_cuda_time_total") if self_only
+                 else ("device_time_total", "cuda_time_total")):
+        if hasattr(event, name):
+            return getattr(event, name)
+    return 0.0
+
+
+def torch_profile_report(model, run, samples, args, method, ratio, out_dir):
+    """Profile `args.torch_profile` samples and write the operator report for one (method, ratio)."""
+    activities = [torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]
+    profiled = samples[: args.torch_profile]
+    run = functools.partial(run, gen_tokens=args.torch_profile_tokens)
+    with labelled_regions(model):
+        torch.manual_seed(args.seed)
+        run(profiled[0][0].to("cuda:0"))  # warm up the wrappers and allocator outside the trace
+        with torch.profiler.profile(activities=activities) as prof:
+            for index, (inputs, _) in enumerate(profiled):
+                torch.manual_seed(args.seed + index)
+                run(inputs.to("cuda:0"))
+    events = prof.key_averages()
+    num_runs = len(profiled)
+    decode_steps = num_runs * (args.torch_profile_tokens - 1)
+
+    lines = [f"method={method} ratio={ratio} samples={num_runs} generated tokens/sample={args.torch_profile_tokens} "
+             f"(decode steps in total={decode_steps})",
+             f"KV_DECODE_EVICT={os.environ.get('KV_DECODE_EVICT', '1')}",
+             "CPU total = host wall time inside the range (batch 1 is launch-bound, so this is close to its share of "
+             "latency, including time blocked in GPU syncs); per-call = CPU total / calls.", ""]
+
+    labelled = sorted((e for e in events if e.key.startswith(("kv::", "model::"))),
+                      key=lambda e: e.cpu_time_total, reverse=True)
+    lines.append(f"== 1. Labelled regions\n{'region':<55}{'calls':>9}{'CPU total ms':>14}{'per call ms':>13}"
+                 f"{'per decode step ms':>20}")
+    for e in labelled:
+        per_step = e.cpu_time_total / 1000 / decode_steps if decode_steps else float("nan")
+        lines.append(f"{e.key:<55}{e.count:>9}{e.cpu_time_total / 1000:>14.1f}{e.cpu_time_total / 1000 / e.count:>13.3f}"
+                     f"{per_step:>20.3f}")
+    lines.append("(nested: a kv:: function's time includes the kv:: functions it calls; model::*_forward includes "
+                 "attention-side kv:: functions, eviction runs outside the forward)\n")
+
+    lines.append(f"== 2. GPU synchronisation points\n{'op':<40}{'calls':>9}{'CPU total ms':>14}")
+    for e in events:
+        if any(e.key.startswith(op) for op in SYNC_OPS):
+            lines.append(f"{e.key:<40}{e.count:>9}{e.cpu_time_total / 1000:>14.1f}")
+    lines.append("")
+
+    ops = [e for e in events if not e.key.startswith(("kv::", "model::"))]
+    for title, key in (("3a. Top operators by self GPU time", lambda e: _device_us(e, self_only=True)),
+                       ("3b. Top operators by self CPU time", lambda e: e.self_cpu_time_total)):
+        lines.append(f"== {title}\n{'op':<50}{'calls':>9}{'self CPU ms':>13}{'self GPU ms':>13}")
+        for e in sorted(ops, key=key, reverse=True)[:args.torch_profile_rows]:
+            lines.append(f"{e.key[:49]:<50}{e.count:>9}{e.self_cpu_time_total / 1000:>13.1f}"
+                         f"{_device_us(e, self_only=True) / 1000:>13.1f}")
+        lines.append("")
+
+    profile_dir = out_dir / "torch_profile"
+    profile_dir.mkdir(exist_ok=True)
+    stem = f"{method}_r{ratio}"
+    (profile_dir / f"{stem}.txt").write_text("\n".join(lines) + "\n")
+    if args.torch_profile_trace:
+        prof.export_chrome_trace(str(profile_dir / f"{stem}.trace.json"))
+    print("\n".join(lines[: 6 + len(labelled)]), flush=True)
+    print(f"Wrote {profile_dir / (stem + '.txt')}", flush=True)
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -243,9 +378,22 @@ def parse_args():
                         help="attention of the vision encoder only (the LLM stays eager, as the KV methods need); "
                              "eager vision attention runs out of memory on images with thousands of tokens")
     parser.add_argument("--out", default=os.environ.get("OUTPUT_ROOT", "./logs/profile"))
+    parser.add_argument("--torch-profile", type=int, default=int(os.environ.get("TORCH_PROFILE", 0)),
+                        help="samples per (method, ratio) to rerun under torch.profiler for an operator report; 0 = off")
+    parser.add_argument("--torch-profile-tokens", type=int, default=int(os.environ.get("TORCH_PROFILE_TOKENS", 32)),
+                        help="generated tokens per profiled sample (keeps the trace small)")
+    parser.add_argument("--torch-profile-rows", type=int, default=30, help="operators listed per table")
+    parser.add_argument("--torch-profile-trace", action="store_true", help="also export a Chrome / Perfetto trace")
+    parser.add_argument("--torch-profile-only", action="store_true",
+                        default=os.environ.get("TORCH_PROFILE_ONLY", "0") == "1",
+                        help="skip the timed runs and CSVs; only write the operator reports")
     args = parser.parse_args()
     if not args.ckpt:
         parser.error("--ckpt or $CKPT is required")
+    if args.torch_profile_only and args.torch_profile <= 0:
+        args.torch_profile = 1
+    if args.torch_profile and args.torch_profile_tokens < 2:
+        parser.error("--torch-profile-tokens must be at least 2 (one prefill and one decode step)")
     return args
 
 
@@ -306,6 +454,9 @@ def main():
         run = functools.partial(profile_one, model, gen_tokens=args.gen_tokens, image_token_id=model.config.image_token_id,
                                 kv_bytes_per_token=kv_bytes_per_token, weights_bytes=weights_bytes,
                                 stock_generate=method in FULL)
+        if args.torch_profile_only:
+            torch_profile_report(model, run, samples, args, method, ratio, out_dir)
+            continue
         print(f"== {method} ratio={ratio}: {args.warmup} warmup + {len(samples)} samples", flush=True)
         for _ in range(args.warmup):
             torch.manual_seed(args.seed)
@@ -327,6 +478,11 @@ def main():
               f"resident +{statistics.mean(r['resident_over_weights_mib'] for r in done):6.0f} MiB  "
               f"decode peak={statistics.mean(r['decode_peak_gpu_mib'] for r in done):7.0f} MiB "
               f"(+{statistics.mean(r['decode_over_weights_mib'] for r in done):6.0f} over weights)", flush=True)
+        if args.torch_profile:
+            torch_profile_report(model, run, samples, args, method, ratio, out_dir)
+
+    if args.torch_profile_only:
+        return
 
     with open(out_dir / "samples.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
