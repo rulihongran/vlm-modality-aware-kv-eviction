@@ -188,7 +188,8 @@ def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, w
 
     prompt_len = inputs["input_ids"].shape[1]
     num_tokens = out.sequences.shape[1] - prompt_len
-    kv_log = KV_LOG[:] or [cache_bytes(out.past_key_values)]  # full cache: no eviction calls
+    # Final cache too: the full cache has no eviction calls, and with KV_DECODE_EVICT=0 the cache grows after prefill.
+    kv_log = KV_LOG + [cache_bytes(out.past_key_values)]
     kv_full = (prompt_len + num_tokens - 1) * kv_bytes_per_token  # the last token's KV is never stored
     first, last = timer.times[0], timer.times[-1]
     steps = [b - a for a, b in zip(timer.times, timer.times[1:])]
@@ -232,7 +233,7 @@ def parse_args():
     parser.add_argument("--gen-tokens", type=int, default=16, help="tokens generated per sample (fixed)")
     parser.add_argument("--warmup", type=int, default=2, help="untimed runs before each (method, ratio)")
     parser.add_argument("--seed", type=int, default=1234, help="SVD seed is seed + sample index for every config")
-    parser.add_argument("--methods", default="full full_patched streamingllm h2o snapkv dual_scored compress_evict",
+    parser.add_argument("--methods", default="full dual_scored compress_evict",
                         help="space or comma separated; full_patched = full cache through the patched generate()")
     parser.add_argument("--ratios", default="0.95 0.5", help="space or comma separated; ignored for full")
     parser.add_argument("--dtype", default=os.environ.get("MODEL_DTYPE", "float16"), choices=["float16", "bfloat16"])
@@ -261,7 +262,7 @@ def main():
         "args": vars(args), "torch": torch.__version__,
         "git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "environment": {k: v for k, v in os.environ.items()
-                        if k.startswith("CE_") or k in ("KV_EMPTY_CACHE_EACH_STEP", "OMP_NUM_THREADS")},
+                        if k.startswith(("CE_", "DS_")) or k in ("KV_EMPTY_CACHE_EACH_STEP", "KV_DECODE_EVICT", "OMP_NUM_THREADS")},
     }
     (out_dir / "config.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
