@@ -120,11 +120,14 @@ def _sample(
                 model_inputs["kv_input_ids"] = input_ids
             # False prevents outer Transformers decorators from capturing every
             # full attention tensor; patched layers reduce them directly instead.
-            outputs = self(**model_inputs, return_dict=True, output_attentions=not online_prefill)
+            # Without a KV method nothing reads the maps; capturing all N x N maps of every layer would OOM
+            # on long prompts.
+            outputs = self(**model_inputs, return_dict=True,
+                           output_attentions=kv_cache_criteria is not None and not online_prefill)
             is_prefill = False
             num_of_token = cur_len
         else:
-            outputs = model_forward(**model_inputs, return_dict=True, output_attentions=True)
+            outputs = model_forward(**model_inputs, return_dict=True, output_attentions=kv_cache_criteria is not None)
             num_of_token += 1
         num_generated_tokens += 1
 

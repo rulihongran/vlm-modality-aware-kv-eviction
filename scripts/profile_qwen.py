@@ -298,6 +298,7 @@ def main():
         run = functools.partial(profile_one, model, gen_tokens=args.gen_tokens, image_token_id=model.config.image_token_id,
                                 kv_bytes_per_token=kv_bytes_per_token, weights_bytes=weights_bytes,
                                 stock_generate=method in FULL)
+        print(f"== {method} ratio={ratio}: {args.warmup} warmup + {len(samples)} samples", flush=True)
         for _ in range(args.warmup):
             torch.manual_seed(args.seed)
             run(samples[0][0])
@@ -305,6 +306,8 @@ def main():
             torch.manual_seed(args.seed + index)
             result = run(inputs)
             rows.append({"method": method, "ratio": ratio, "sample": index, "preprocess_s": prep, **result})
+            print(f"  [{method} {ratio}] sample {index + 1}/{len(samples)}: prompt={result['prompt_tokens']} "
+                  f"e2e={result['e2e_s']:.1f}s TPOT={result['tpot_ms']:.1f}ms", flush=True)
         done = rows[-len(samples):]
         print(f"{method:>15} ratio={ratio:<4} "
               f"KV={statistics.mean(r['kv_peak_mib'] for r in done):7.1f} MiB "
