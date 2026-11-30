@@ -275,7 +275,9 @@ def main():
           f"full KV={kv_bytes_per_token / 1024:.0f} KiB/token", flush=True)
 
     path, name, split, post_prompt = TASKS[args.task]
-    dataset = load_dataset(path, name, split=f"{split}[:{args.num_samples}]")
+    # Streaming reads only the first samples: a sliced split still downloads and converts every split
+    # (DocVQA is tens of GB). The order is the same, so the samples match the earlier sliced runs.
+    dataset = load_dataset(path, name, split=split, streaming=True).take(args.num_samples)
     samples = []
     for doc in dataset:
         inputs, prep = build_inputs(processor, doc, post_prompt, args.min_pixels, args.max_pixels)

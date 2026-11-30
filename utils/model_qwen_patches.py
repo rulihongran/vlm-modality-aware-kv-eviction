@@ -194,6 +194,10 @@ def qwen3_vl_text_model_forward(
         online_prefill = kv_cache_criteria.begin_online_prefill(kv_input_ids, kwargs.get("kv_attention_mask"))
 
     attentions = ()
+    # Keep per-layer maps only when the caller asked for them. Qwen3VLModel drops this tuple anyway (it
+    # returns no attentions; output_attentions=True is served by check_model_inputs' capture hooks), and
+    # holding every [B, H, N, N] map until the last layer costs ~37 GB at N=4k.
+    keep_attentions = bool(kwargs.get("output_attentions", False))
 
     attention_mask = create_causal_mask(
         config=self.config,
@@ -220,7 +224,7 @@ def qwen3_vl_text_model_forward(
         if online_prefill:
             kv_cache_criteria.collect_online_prefill_attention(decoder_layer.self_attn.layer_idx, attention)
             attention = None
-        else:
+        elif keep_attentions:
             attentions = attentions + (attention,)
 
         if deepstack_visual_embeds is not None and layer_idx in range(len(deepstack_visual_embeds)):
