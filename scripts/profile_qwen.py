@@ -25,6 +25,9 @@ Metrics
   decode_peak_gpu_mib   peak allocated over decode steps 2..T, once the uncompressed prefill cache is freed
   decode_peak_reserved_mib  same, for the caching allocator's reserved memory
   decode_over_weights_mib   decode_peak_gpu - weights: KV + decode activations, the part eviction can shrink
+  decode_resident_mib   largest memory_allocated between decode steps 2..T: weights + inputs + KV + method
+                        state, without the transient activations of a step
+  resident_over_weights_mib decode_resident - weights
   tpot_ms               mean time per output token over decode steps (1 / decode_tok_s, in ms)
   tpot_last_ms          mean time per output token over the last quarter of steps (largest cache)
   e2e_s                 generate() wall time: prefill + all decode steps + eviction overhead
@@ -123,11 +126,13 @@ class TokenTimer:
     def __init__(self):
         self.times = []
         self.step_peaks = []  # (max allocated, max reserved) bytes
+        self.resident = []  # memory_allocated when each token is put
 
     def put(self, value):
         if value.dim() == 1:  # the prompt is put once as [B, N]; generated tokens as [B]
             self.times.append(time.perf_counter())
             self.step_peaks.append((torch.cuda.max_memory_allocated(), torch.cuda.max_memory_reserved()))
+            self.resident.append(torch.cuda.memory_allocated())
             torch.cuda.reset_peak_memory_stats()
 
     def end(self):
@@ -202,6 +207,8 @@ def profile_one(model, inputs, gen_tokens, image_token_id, kv_bytes_per_token, w
         "decode_peak_gpu_mib": decode_peak / MIB,
         "decode_peak_reserved_mib": decode_reserved / MIB,
         "decode_over_weights_mib": (decode_peak - weights_bytes) / MIB,
+        "decode_resident_mib": max(timer.resident[2:], default=float("nan")) / MIB,
+        "resident_over_weights_mib": (max(timer.resident[2:], default=float("nan")) - weights_bytes) / MIB,
         "e2e_s": e2e,
         "ttft_s": first - start,
         "decode_tok_s": (num_tokens - 1) / (last - first) if num_tokens > 1 else float("nan"),
@@ -281,7 +288,7 @@ def main():
     samples = []
     for doc in dataset:
         inputs, prep = build_inputs(processor, doc, post_prompt, args.min_pixels, args.max_pixels)
-        samples.append((inputs.to("cuda:0"), prep))
+        samples.append((inputs, prep))  # moved to the GPU per run, so no other sample's pixels inflate memory
     print(f"{args.task}: {len(samples)} samples, prompt tokens "
           f"{min(s[0]['input_ids'].shape[1] for s in samples)}-{max(s[0]['input_ids'].shape[1] for s in samples)}",
           flush=True)
@@ -301,10 +308,10 @@ def main():
         print(f"== {method} ratio={ratio}: {args.warmup} warmup + {len(samples)} samples", flush=True)
         for _ in range(args.warmup):
             torch.manual_seed(args.seed)
-            run(samples[0][0])
+            run(samples[0][0].to("cuda:0"))
         for index, (inputs, prep) in enumerate(samples):
             torch.manual_seed(args.seed + index)
-            result = run(inputs)
+            result = run(inputs.to("cuda:0"))
             rows.append({"method": method, "ratio": ratio, "sample": index, "preprocess_s": prep, **result})
             print(f"  [{method} {ratio}] sample {index + 1}/{len(samples)}: prompt={result['prompt_tokens']} "
                   f"e2e={result['e2e_s']:.1f}s TPOT={result['tpot_ms']:.1f}ms", flush=True)
@@ -316,6 +323,7 @@ def main():
               f"TTFT={statistics.mean(r['ttft_s'] for r in done):6.3f}s  "
               f"TPOT={statistics.mean(r['tpot_ms'] for r in done):6.1f}ms "
               f"(last {statistics.mean(r['tpot_last_ms'] for r in done):6.1f}ms)  "
+              f"resident +{statistics.mean(r['resident_over_weights_mib'] for r in done):6.0f} MiB  "
               f"decode peak={statistics.mean(r['decode_peak_gpu_mib'] for r in done):7.0f} MiB "
               f"(+{statistics.mean(r['decode_over_weights_mib'] for r in done):6.0f} over weights)", flush=True)
 
