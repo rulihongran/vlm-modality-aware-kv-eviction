@@ -197,3 +197,42 @@ underlying accuracy/profile script. A keep ratio of 1 compresses all visual
 positions, while smaller values select a subset before compression. Automatic
 ranks change with the selection and storage budget, so this compares visual
 position/rank allocation at a common KV budget, not selection at a fixed rank.
+
+## Visualize retained visual KV positions
+
+Generate a real, after-prefill comparison of Dual-Scored and Compress-Evict for
+ChartQA test sample 0 (the first example). Both methods use the same processed
+image, question, prune ratio, and seed:
+
+```bash
+.venv-qwen/bin/python scripts/visualize_retained_kv.py \
+  --sample-index 0 --prune-ratio 0.9 --out runs/retained-kv-chartqa-0
+```
+
+Use `--ckpt /path/to/Qwen3-VL-8B-Instruct` for a local checkpoint. Existing
+`DS_*` and `CE_*` environment settings are honored and saved in the snapshot.
+Only one generation step is needed; the masks are captured immediately after
+prefill eviction, before any decode update. Layer numbers are one-based.
+By default, six layers spanning the model are shown; override with
+`--layers 1 2 6 16 21 36` if these layers exist in the checkpoint.
+
+The output directory contains `source.png`, `snapshot.json` with binary masks
+for each KV head, and `retained_kv_head_mean.{png,pdf,svg}`. A patch's color
+opacity represents the fraction of KV heads that retain it. Gray patches have
+been evicted. Compress-Evict shares its selected visual positions across heads;
+those retained positions are still low-rank approximations, and the figure's
+visual retention percentage is **not** its storage percentage. Per-layer K/V
+ranks are shown for Compress-Evict.
+
+The snapshot can be rerendered on a CPU machine with NumPy, Pillow and Matplotlib,
+without PyTorch, model weights, or dataset access. Choose a single KV head for a
+binary retention view:
+
+```bash
+python scripts/visualize_retained_kv.py --render runs/retained-kv-chartqa-0/snapshot.json
+python scripts/visualize_retained_kv.py --render runs/retained-kv-chartqa-0/snapshot.json --kv-head 0
+```
+
+For a custom image and question, supply `--image /path/to/image.png --question
+"Your question"`. The merged token grid is read from the processor metadata;
+the script rejects unsupported layouts instead of guessing a square grid.
