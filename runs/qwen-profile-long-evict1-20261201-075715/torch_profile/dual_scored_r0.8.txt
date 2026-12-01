@@ -1,0 +1,133 @@
+method=dual_scored ratio=0.8 samples=2 generated tokens/sample=32 (decode steps in total=62)
+KV_DECODE_EVICT=1
+CPU total = host wall time inside the range (batch 1 is launch-bound, so this is close to its share of latency, including time blocked in GPU syncs); per-call = CPU total / calls.
+
+== 1. Labelled regions
+region                                                     calls  CPU total ms  per call ms  per decode step ms
+kv::BaseKVCache.__call__                                      64       16051.2      250.801             258.891
+kv::BaseKVCache._decode                                       62       14045.1      226.534             226.534
+kv::BaseKVCache._evict                                      2304       10636.2        4.616             171.552
+kv::BaseKVCache._select                                     1836        9795.4        5.335             157.991
+kv::DualScoredKVCache._choose_heavy                         1836        7656.0        4.170             123.485
+model::decode_forward                                         62        7241.5      116.798             116.798
+kv::DualScoredKVCache.modality_scores                       1836        6507.1        3.544             104.954
+model::prefill_forward                                         2        4171.1     2085.535              67.275
+kv::DualScoredKVCache.decode_step                           2232        2447.3        1.096              39.472
+kv::BaseKVCache._prefill                                       2        1999.8      999.924              32.256
+kv::DualScoredKVCache.init_layer_state                        72        1554.1       21.585              25.067
+kv::DualScoredKVCache._diversity                              72        1441.7       20.023              23.253
+kv::BaseKVCache._top_mask                                   1836        1030.1        0.561              16.615
+kv::BaseKVCache.collect_online_prefill_attention              72         423.3        5.879               6.827
+kv::BaseKVCache._reduce_prefill                               72         420.0        5.834               6.775
+kv::BaseKVCache._valid_at_positions                         2304         413.5        0.179               6.669
+kv::DualScoredKVCache.prefill_scores                          72         324.2        4.502               5.228
+kv::BaseKVCache._cache_with_metadata                          64         245.3        3.833               3.956
+kv::BaseKVCache._group_heads                                2304         233.6        0.101               3.768
+kv::BaseKVCache.retention_counts                            1836          99.3        0.054               1.602
+kv::DualScoredKVCache.recent_window                         1836          42.6        0.023               0.687
+kv::DualScoredKVCache._neighbor_mean                          72          37.5        0.521               0.605
+kv::DualScoredKVCache._visual_runs                            72          29.2        0.406               0.471
+kv::DualScoredKVCache._ensure_modality                       144           4.3        0.030               0.069
+kv::BaseKVCache.pop_pending_attentions                        64           4.2        0.066               0.068
+kv::compressed_attention_mask                                 72           3.6        0.050               0.059
+kv::DualScoredKVCache._grid                                   72           2.4        0.034               0.039
+kv::BaseKVCache.begin_online_prefill                           2           0.4        0.220               0.007
+kv::BaseKVCache.finish_online_prefill                          2           0.1        0.058               0.002
+kv::BaseKVCache.set_pending_attentions                         2           0.1        0.025               0.001
+model::prefill_forward                                         2           0.0        0.000               0.000
+kv::BaseKVCache.begin_online_prefill                           2           0.0        0.000               0.000
+kv::BaseKVCache._reduce_prefill                               72           0.0        0.000               0.000
+kv::DualScoredKVCache.prefill_scores                          72           0.0        0.000               0.000
+kv::BaseKVCache._prefill                                       2           0.0        0.000               0.000
+kv::BaseKVCache._valid_at_positions                         2304           0.0        0.000               0.000
+kv::DualScoredKVCache.init_layer_state                        72           0.0        0.000               0.000
+kv::BaseKVCache._group_heads                                2304           0.0        0.000               0.000
+kv::DualScoredKVCache._diversity                              72           0.0        0.000               0.000
+kv::DualScoredKVCache._visual_runs                            72           0.0        0.000               0.000
+kv::DualScoredKVCache._neighbor_mean                          72           0.0        0.000               0.000
+kv::BaseKVCache._select                                     1836           0.0        0.000               0.000
+kv::DualScoredKVCache.modality_scores                       1836           0.0        0.000               0.000
+kv::BaseKVCache._top_mask                                   1836           0.0        0.000               0.000
+kv::BaseKVCache._evict                                      1836           0.0        0.000               0.000
+kv::BaseKVCache._cache_with_metadata                          64           0.0        0.000               0.000
+model::decode_forward                                         62           0.0        0.000               0.000
+kv::BaseKVCache._decode                                       62           0.0        0.000               0.000
+kv::DualScoredKVCache.decode_step                           2232           0.0        0.000               0.000
+(nested: a kv:: function's time includes the kv:: functions it calls; model::*_forward includes attention-side kv:: functions, eviction runs outside the forward)
+
+== 2. GPU synchronisation points
+op                                          calls  CPU total ms
+cudaDeviceSynchronize                           5           0.1
+cudaStreamSynchronize                         932        1512.4
+aten::item                                    458          27.5
+aten::_local_scalar_dense                     458          26.3
+Memcpy DtoH (Device -> Pinned)                620           0.0
+Memcpy DtoH (Device -> Pageable)              234           0.0
+aten::nonzero                                 164        1510.3
+
+== 3a. Top operators by self GPU time
+op                                                    calls  self CPU ms  self GPU ms
+aten::mm                                              16192        543.5       2246.7
+aten::_efficient_attention_forward                       54          1.0       1580.5
+fmha_cutlassF_f16_aligned_32x128_rf_sm70(PyTorchM        54          0.0       1580.5
+aten::copy_                                           91796        726.3       1521.6
+void at::native::elementwise_kernel<128, 2, at::n       416          0.0        834.3
+void cutlass::Kernel2<cutlass_70_wmma_tensorop_f1      4526          0.0        742.4
+Command Buffer Full                                     918       1605.7        679.9
+void cutlass::Kernel2<cutlass_70_tensorop_f16_s88       396          0.0        672.3
+aten::bmm                                              4816        175.6        643.2
+void gemv2T_kernel_val<int, int, __half, __half,       6696          0.0        571.7
+aten::_softmax                                         2304         29.3        382.2
+aten::mul                                             79932        920.7        364.7
+void at::native::(anonymous namespace)::cunn_Soft        36          0.0        360.5
+void at::native::unrolled_elementwise_kernel<at::     44014          0.0        343.3
+aten::add                                             53930        617.5        305.6
+void cutlass::Kernel2<cutlass_70_tensorop_f16_s88        72          0.0        229.9
+aten::addmm                                             232         10.6        213.1
+aten::sum                                             50052        660.5        209.6
+aten::cat                                             36654        535.1        202.1
+void at::native::vectorized_elementwise_kernel<4,     11822          0.0        182.5
+aten::topk                                             1836         43.3        176.8
+void at::native::reduce_kernel<512, 1, at::native     44136          0.0        176.3
+void cutlass::Kernel2<cutlass_70_tensorop_f16_s88        72          0.0        175.9
+volta_fp16_s884gemm_fp16_256x128_ldg8_f2f_tn             36          0.0        175.4
+void at::native::elementwise_kernel<128, 4, at::n       218          0.0        174.4
+void gemv2T_kernel_val<long, long, float, float,         72          0.0        174.3
+aten::gather                                          26176        393.5        173.8
+volta_fp16_s884gemm_fp16_128x128_ldg8_relu_f2f_st       135          0.0        169.0
+aten::div                                             46332        438.7        109.2
+void at::native::radixSortKVInPlace<2, -1, 32, 32      1836          0.0        105.9
+
+== 3b. Top operators by self CPU time
+op                                                    calls  self CPU ms  self GPU ms
+cudaLaunchKernel                                     589674       5023.2          0.0
+cudaMemcpyAsync                                        9374       1962.6          0.0
+Command Buffer Full                                     918       1605.7        679.9
+cudaStreamSynchronize                                   932       1512.4          0.0
+aten::mul                                             79932        920.7        364.7
+aten::copy_                                           91796        726.3       1521.6
+aten::sum                                             50052        660.5        209.6
+aten::add                                             53930        617.5        305.6
+aten::mm                                              16192        543.5       2246.7
+aten::cat                                             36654        535.1        202.1
+aten::empty_strided                                   80856        497.3          0.0
+aten::div                                             46332        438.7        109.2
+aten::gather                                          26176        393.5        173.8
+aten::_to_copy                                        74638        388.0          0.0
+aten::clamp                                           27688        325.0         52.0
+aten::empty                                           54652        282.1          0.0
+aten::bitwise_and                                     20724        250.5         43.8
+aten::mean                                            11656        220.0         65.7
+aten::where                                           15252        186.5         26.9
+aten::as_strided                                     172012        177.4          0.0
+aten::bmm                                              4816        175.6        643.2
+aten::matmul                                          20864        173.8          0.0
+aten::fill_                                           25242        164.7         37.9
+Activity Buffer Request                                  58        157.5          0.2
+aten::pow                                              9280        156.7         38.0
+aten::bitwise_not                                     11764        146.7         24.5
+aten::to                                             124628        133.9          0.0
+aten::slice                                           35080        131.8          0.0
+aten::le                                               7472        115.7         22.6
+aten::cumsum                                           7494        102.8         37.8
+

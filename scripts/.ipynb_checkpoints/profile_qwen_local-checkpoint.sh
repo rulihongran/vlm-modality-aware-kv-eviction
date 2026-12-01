@@ -36,7 +36,7 @@ python scripts/profile_qwen.py \
   --num-samples "${NUM_SAMPLES:-50}" \
   --gen-tokens "${GEN_TOKENS:-16}" \
   --warmup "${WARMUP:-2}" \
-  --methods "${METHODS:-full streamingllm h2o snapkv dual_scored compress_evict}" \
+  --methods "${METHODS:-dual_scored compress_evict}" \
   --ratios "${RATIOS:-0.95 0.9 0.8 0.5}" \
   --dtype "$MODEL_DTYPE" \
   --out "$OUTPUT_ROOT" "$@" 2>&1 | tee "$OUTPUT_ROOT/console.log"

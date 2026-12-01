@@ -8,11 +8,12 @@
 # Compare decode_peak_gpu_mib / decode_over_weights_mib and tpot_ms / tpot_last_ms in summary.csv;
 # full_patched separates the patched generate() loop's overhead from the eviction itself.
 # Example: NUM_SAMPLES=5 METHODS="full full_patched snapkv dual_scored" bash scripts/profile_qwen_long.sh
+# Operator report only (see profile_qwen.py): bash scripts/profile_qwen_long.sh --torch-profile 2 --torch-profile-only
 set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export TASKS="${TASKS:-docvqa_val}"
 export IMAGE_MAX_TOKEN_NUM="${IMAGE_MAX_TOKEN_NUM:-4096}"
-export NUM_SAMPLES="${NUM_SAMPLES:-20}"
+export NUM_SAMPLES="${NUM_SAMPLES:-2}"
 export GEN_TOKENS="${GEN_TOKENS:-256}"
 export RATIOS="${RATIOS:-0.9 0.8}"
 export WARMUP="${WARMUP:-1}"
