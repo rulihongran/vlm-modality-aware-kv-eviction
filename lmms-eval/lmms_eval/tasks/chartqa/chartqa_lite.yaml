@@ -1,6 +1,6 @@
 dataset_path: lmms-lab/LMMs-Eval-Lite
 dataset_kwargs:
-  token: True
+  token: null  # Use a saved HF token if available; allow public anonymous access.
 task: "chartqa_lite"
 dataset_name: chartqa
 test_split: lite
