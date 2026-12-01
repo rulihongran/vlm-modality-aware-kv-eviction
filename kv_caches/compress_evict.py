@@ -4,7 +4,7 @@ import torch
 from transformers.cache_utils import DynamicCache, DynamicLayer
 from utils.kv_attention import factorized_visual_attention
 
-from .base import BaseKVCache
+from .base import ALL_LAYERS, BaseKVCache
 
 EPS = 1e-6
 
@@ -116,7 +116,14 @@ class CompressEvictKVCache(BaseKVCache):
         self.txt_sum, self.txt_cnt, self.vis_sum, self.vis_cnt = (list(layers) for _ in range(4))
         self.vis_pos, self.vis_valid = list(layers), list(layers)  # [B, Hkv, Tv]
         self.visual_cost = [0] * self.layer_num  # token-equivalents
-        self.aligned_state = BaseKVCache.aligned_state + ("txt_sum", "txt_cnt", "vis_sum", "vis_cnt")
+        self.aligned_state = BaseKVCache.aligned_state + self.text_state
+        self.stacked_extra = ("vis_pos", "vis_valid")
+
+    text_state = ("txt_sum", "txt_cnt", "vis_sum", "vis_cnt")
+
+    def _can_stack(self):
+        # Equal visual costs give every layer the same text budget, so the layers stay the same length.
+        return len(set(self.visual_cost)) == 1
 
     def recent_window(self, budget):
         return self.recent_size
@@ -304,6 +311,7 @@ class CompressEvictKVCache(BaseKVCache):
             txt_k, txt_v = k.gather(-2, gather), v.gather(-2, gather)
             txt_k, txt_v = self._evict_text(idx, txt_k, txt_v, budget)
             layers.append(LowRankVisualLayer(txt_k, txt_v, vis_k, vis_v, self.factor_attention))
+        self._stack_states()
         return self._build_cache(layers)
 
     def _init_text_state(self, idx, reduced, txt_idx3, valid, is_visual, num_kv_heads):
@@ -332,6 +340,29 @@ class CompressEvictKVCache(BaseKVCache):
         return self._evict(idx, k, v, self.text_budget(idx, budget))
 
     def _decode(self, past_key_values, budget, num_of_token, attentions, attention_mask=None):
+        if not self.stacked:
+            return self._decode_layerwise(past_key_values, budget, num_of_token, attentions, attention_mask)
+        layers = past_key_values.layers
+        seq_len = layers[0].keys.shape[-2]  # text tokens, including the new ones
+        if any(layer.keys.shape[-2] != seq_len or layer.num_visual != layers[0].num_visual for layer in layers):
+            raise RuntimeError("stacked KV states require every layer to hold the same number of tokens")
+        self._append_new_tokens(seq_len, num_of_token, attention_mask, fill_names=self.text_state)
+        attn = self._stack_attentions(attentions)
+        if attn is not None:
+            # Keys are laid out [visual | text]; generated tokens are text queries.
+            received = self._group_heads(attn[..., layers[0].num_visual:].sum(dim=-2), self.txt_sum.shape[-2], dim=-2)
+            self.txt_sum = self.txt_sum + received
+            self.txt_cnt = self.txt_cnt + attn.shape[-2]
+        self.scores = self.text_scores(ALL_LAYERS)
+        text_budget = self.text_budget(0, budget)  # equal for every layer when stacked
+        if seq_len > text_budget:
+            keep = self._select(self.scores, text_budget, self.token_valid, layer_idx=ALL_LAYERS)
+            self._gather_states(ALL_LAYERS, keep)
+            for i, layer in enumerate(layers):
+                layer.keys, layer.values = self._gather_kv(layer.keys, layer.values, keep[i])
+        return self._build_cache(layers)
+
+    def _decode_layerwise(self, past_key_values, budget, num_of_token, attentions, attention_mask=None):
         for idx, layer in enumerate(past_key_values.layers):
             k, v = layer.keys, layer.values  # text tokens, including the new ones
             bsz, num_kv_heads, seq_len, _ = k.shape
@@ -358,6 +389,10 @@ class CompressEvictKVCache(BaseKVCache):
     def _build_cache(self, layers):
         cache = DynamicCache()
         cache.layers = list(layers)
+        if self.stacked:
+            cache.kv_token_pos = list(torch.cat([self.vis_pos, self.token_pos], dim=-1))
+            cache.kv_token_valid = list(torch.cat([self.vis_valid, self.token_valid], dim=-1))
+            return cache
         cache.kv_token_pos = [torch.cat([vp, tp], dim=-1) for vp, tp in zip(self.vis_pos, self.token_pos)]
         cache.kv_token_valid = [torch.cat([vv, tv], dim=-1) for vv, tv in zip(self.vis_valid, self.token_valid)]
         return cache
