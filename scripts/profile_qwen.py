@@ -321,7 +321,8 @@ def torch_profile_report(model, run, samples, args, method, ratio, out_dir):
              "CPU total = host wall time inside the range (batch 1 is launch-bound, so this is close to its share of "
              "latency, including time blocked in GPU syncs); per-call = CPU total / calls.", ""]
 
-    labelled = sorted((e for e in events if e.key.startswith(("kv::", "model::"))),
+    # Each range also appears as a GPU-side annotation with the same key and no CPU time: keep the host range.
+    labelled = sorted((e for e in events if e.key.startswith(("kv::", "model::")) and e.cpu_time_total > 0),
                       key=lambda e: e.cpu_time_total, reverse=True)
     lines.append(f"== 1. Labelled regions\n{'region':<55}{'calls':>9}{'CPU total ms':>14}{'per call ms':>13}"
                  f"{'per decode step ms':>20}")
