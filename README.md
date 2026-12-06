@@ -174,6 +174,7 @@ scripts/        setup, accuracy, profiling, ablation and visualization scripts
 tests/          unit tests for the methods and the factor-attention kernel
 lmms-eval/      bundled evaluation toolkit
 runs/           experiment outputs
+logs/           console logs of past accuracy, profiling and ablation runs
 ```
 
 ## Acknowledgements
