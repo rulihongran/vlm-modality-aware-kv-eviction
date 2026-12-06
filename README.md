@@ -1,187 +1,185 @@
-# TGV-KV: Text-Grounded KV Eviction for Vision-Language Models
+# Modality-Aware KV Cache Eviction for Vision-Language Models
 
-<p align="center">
-  <img src="assets/method.png" width="90%">
-</p>
+Course project for CMU 11-868 (LLM Systems).
 
-![Conference](https://img.shields.io/badge/ICML-2026-blue)
-[![Paper](https://img.shields.io/badge/Arxiv-2606.03075-red)](https://arxiv.org/abs/2606.03075)
-![transformers](https://img.shields.io/badge/🤗-transformers_4.57-orange)
-![License](https://img.shields.io/badge/License-MIT-green)
+Vision-language models (VLMs) cache the keys and values (KV) of every previous token during autoregressive
+generation, so KV memory grows linearly with context length. Images make this worse: one image becomes
+hundreds or thousands of visual tokens, many of them redundant. Most KV eviction methods were designed for
+text-only LLMs and score every token the same way. Visual and text tokens behave differently. Visual tokens are
+spatially redundant, while text tokens depend more on position and recency.
 
-Official implementation of **TGV-KV**, accepted at **ICML 2026**.
+This repository implements two **training-free** KV cache methods that treat the two modalities differently. It
+also includes an evaluation harness that compares them with standard eviction baselines under the same memory
+budget.
 
-## Overview
+## Methods
 
-Vision-Language Models (VLMs) cache the keys and values (KV) of all previous tokens during auto-regressive generation, causing memory consumption that grows linearly with context length. This burden is especially severe in multimodal inference because visual inputs occupy abundant yet highly redundant tokens. Existing KV eviction methods, mostly designed for language models, overlook the **modality gap** between text and vision and suffer performance degradation when directly applied to VLMs.
+All methods share one eviction loop (`kv_caches/base.py`). Each KV head keeps
+`[sink tokens] + [heavy tokens chosen by score] + [recent window]` within a budget of
+`int(N * (1 - PRUNE_RATIO))` tokens. `PRUNE_RATIO` is the fraction of the KV cache that is **evicted**, so
+`0.9` keeps 10%. Eviction runs after prefill and again at every decode step.
 
-<p align="center">
-  <img src="assets/fig_1.png" width="90%">
-  <br>
-  <em>Visualization and consequence of the modality gap: (a) cosine similarity reveals distinct vision/text clusters, (b) attention maps show limited cross-modal interaction, (c) accumulated attention leads to uneven eviction.</em>
-</p>
+### Dual-Scored (`dual_scored`, ours)
 
-**TGV-KV** is a **training-free** and **calibration-free** framework that leverages text to guide visual KV compression. It consists of three synergistic modules:
+Modality-specific importance scoring (`kv_caches/dual_scored.py`):
 
-- **Text-Vision Budgeting (TVB):** Allocates layer-wise KV retention budgets based on the intensity of cross-modal attention — layers with stronger text-vision interaction receive more budget, without any calibration data.
-- **Text-Weighted Ranking (TWR):** Ranks visual KV importance by grounding them in dominant text tokens via text-text attention weights, producing a more robust importance metric than unimodal attention alone.
-- **Text-Prioritised Retention (TPR):** Preserves all text KV pairs first (since text is eviction-sensitive), and evicts visual KV pairs based on TWR scores. Text is only evicted under extreme budget constraints.
+- **Cross-modal attention.** The attention a key receives is split into intra-modality attention (from queries
+  of the same modality) and inter-modality attention (from the other modality). Each part is averaged over the
+  queries that can see the key and normalized within the key's modality. `cross_ratio` mixes the two parts.
+- **Visual tokens: attention + redundancy.** Importance is attention plus the scaled value norm. Diversity is
+  the negative cosine similarity between a key and the mean key of its spatial neighbours on the image grid (or
+  the global visual mean). A per-head redundancy estimate `r` mixes them:
+  `(1 - r) * importance + r * diversity`. Redundant heads therefore favour visual tokens that differ from their
+  neighbours.
+- **Text tokens: attention + recency.** `attention + recency_weight * exp(-age / recency_tau)`.
+- Visual and text scores are mean-normalized within their modality. They are then ranked jointly, or the
+  budget is split with a fixed `visual_share`.
 
-<p align="center">
-  <img src="assets/attnMap.png" width="90%">
-  <br>
-  <em>Attention maps of LLaVA-1.5-7B and Qwen3-VL-8B, showing "dominant text tokens" that concentrate cross-modal attention.</em>
-</p>
+### Compress-Evict (`compress_evict`, ours)
+
+Compress visual KV and evict text KV (`kv_caches/compress_evict.py`):
+
+- **Visual KV is compressed.** Visual tokens are first selected by text-query relevance plus uniform coverage
+  (`visual_keep_ratio`, `visual_coverage`). The selected visual keys and values are merged across KV heads and
+  replaced by a low-rank factorization (randomized SVD by default). A patched eager attention kernel
+  (`utils/kv_attention.py`) computes attention directly from the factors, so the full visual KV is never
+  rebuilt during decoding.
+- **Text KV is evicted.** Per-head top-k eviction with sinks and a recent window. Text keys are scored by
+  attention from both text and visual queries.
+- **Shared budget.** Low-rank factors are counted in token-equivalents, so Compress-Evict uses the same memory as
+  an eviction method at the same `PRUNE_RATIO`. A minimum number of text slots is reserved first.
+
+### Baselines
+
+| Method | Key | Description |
+|:---|:---|:---|
+| StreamingLLM | `streamingllm` | Attention sinks plus a sliding window of recent tokens |
+| H2O | `h2o` | Heavy hitters by accumulated attention plus a recent window |
+| SnapKV | `snapkv` | Prompt tokens scored by attention from an observation window, with pooling |
+| Full cache | `full` / unset | No eviction |
 
 ## Installation
 
-Follow these steps to set up the environment and necessary dependencies.
-
-### 1. Setup Environment
-
-Create and activate a new conda environment:
+The main setup targets Qwen3-VL-8B on one CUDA GPU with Python 3.12, PyTorch 2.8 (cu126) and
+transformers 4.57.3. It requires [`uv`](https://github.com/astral-sh/uv).
 
 ```bash
-conda create -n tgv python=3.10 -y
-conda activate tgv
+bash scripts/setup_qwen_local.sh
 ```
 
-### 2. Setup `lmms-eval`
-
-Install the evaluation toolkit:
-
-```bash
-cd lmms-eval
-pip install -e .
-cd ..
-```
-
-### 3. Install Requirements
-
-Install additional dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Patch Libraries (Important)
-
-You must manually modify specific files in your installed python packages (`transformers` and `qwen_vl_utils`) to support the required functionality.
-
-#### A. `transformers/masking_utils.py`
-
-Locate the file `transformers/masking_utils.py` in your python environment.
-Replace lines **783-787** (approximately) with the following code:
-
-```python
-if past_key_values is None or past_key_values[0][0] is None:
-    layer_idx = 0
-else:
-    layer_lengths = torch.tensor([x[0][0].shape[-2] for x in past_key_values])
-    layer_idx = torch.argmax(layer_lengths).item() if past_key_values is not None else 0
-```
-
-#### B. `qwen_vl_utils/vision_process.py`
-
-Locate the file `qwen_vl_utils/vision_process.py` in your python environment.
-
-**Update 1:** Update `IMAGE_MAX_TOKEN_NUM` at line **27**:
-
-```python
-IMAGE_MAX_TOKEN_NUM = int(os.environ.get("IMAGE_MAX_TOKEN_NUM", 16384))
-```
-
-**Update 2:** Update the frame handling logic at lines **168-171**:
-
-```python
-if "nframes" in ele:
-    nframes = round_by_factor(ele["nframes"], FRAME_FACTOR)
-    if nframes > total_frames:
-        nframes = floor_by_factor(total_frames, FRAME_FACTOR)
-```
+This script creates `.venv-qwen` and installs the requirements and the bundled `lmms-eval` (editable). It then
+applies the required patches to `transformers` (masking utils) and `qwen_vl_utils` (image token limit, frame
+handling). Modified files are backed up as `*.qwen-original`. See `scripts/README_qwen_local.md` for details
+and environment notes.
 
 ## Usage
 
-TGV-KV is activated via the environment variable `KV_CACHE_TYPE=tgv_kv`. The retention ratio is controlled by `PRUNE_RATIO` (e.g., `0.95` for 5% retention).
+The method is selected through environment variables, which are read by `utils/generate_patches.py`:
 
-### Quick Start
-
-```bash
-# LLaVA-1.5-7B evaluation
-export CUDA_VISIBLE_DEVICES=0,1
-export MODEL_TYPE=llava-7B
-export MAX_GENERATED_TOKENS=32
-export KV_CACHE_TYPE=tgv_kv
-export PRUNE_RATIO=0.05
-
-accelerate launch --num_processes=2 -m lmms_eval --model llava_hf \
-    --model_args "pretrained=<path_to_llava-1.5-7b-hf>,attn_implementation=eager,device_map=cuda" \
-    --tasks "chartqa,textvqa_val,docvqa_val,vizwiz_vqa_val" \
-    --batch_size 1 --log_samples --output_path ./logs/
-```
-
-```bash
-# Qwen3-VL-8B evaluation
-export CUDA_VISIBLE_DEVICES=0,1,2,3
-export MODEL_TYPE=qwen-8B
-export IMAGE_MAX_TOKEN_NUM=1024
-export MAX_GENERATED_TOKENS=32
-export KV_CACHE_TYPE=tgv_kv
-export PRUNE_RATIO=0.05
-
-accelerate launch --num_processes=4 -m lmms_eval --model qwen3_vl \
-    --model_args "pretrained=<path_to_qwen3-vl-8b>,attn_implementation=eager" \
-    --tasks "chartqa,textvqa_val,docvqa_val,vizwiz_vqa_val" \
-    --batch_size 1 --log_samples --output_path ./logs/
-```
-
-Full evaluation scripts with multiple retention ratios are provided in `scripts/`:
-
-```bash
-bash scripts/accuracy_llava.sh      # LLaVA-1.5-7B
-bash scripts/accuracy_llava_ov.sh   # LLaVA-OneVision-Qwen2-0.5B
-bash scripts/accuracy_qwen.sh       # Qwen3-VL-8B
-bash scripts/accuracy_qwen_video.sh # Qwen3-VL-4B (video tasks)
-```
-
-### Supported Models
-
-| Model | Type Key |
+| Variable | Meaning |
 |:---|:---|
-| LLaVA-1.5-7B | `llava-7B` |
-| LLaVA-NeXT-Mistral-7B | `llava-next` |
-| LLaVA-OneVision-Qwen2-0.5B | `llava-ov-0.5B` |
-| Qwen3-VL-4B-Instruct | `qwen-4B` / `qwen-4B-video` |
-| Qwen3-VL-8B-Instruct | `qwen-8B` |
+| `KV_CACHE_TYPE` | `streamingllm`, `h2o`, `snapkv`, `dual_scored`, `compress_evict`, or `full` |
+| `PRUNE_RATIO` | Fraction of KV evicted (default `0.9`) |
+| `MODEL_TYPE` | Model key, see [Supported models](#supported-models) |
+| `KV_DECODE_EVICT` | `1` (default) also evicts during decoding; `0` evicts after prefill only |
 
-### Adapting to New Models
+Method hyperparameters are also set through environment variables (`DS_*` for Dual-Scored, `CE_*` for
+Compress-Evict, `H2O_*`, `SNAPKV_*`, `START_SIZE`). `kv_caches/__init__.py` lists them with their defaults.
 
-To add support for a new VLM, you need to configure two values in `kv_caches/__init__.py`:
+### Accuracy
 
-1. **`image_token_id`** — the token ID used by the model's tokenizer for image placeholder tokens (e.g., `<image>`). You can find this by checking the model's tokenizer config or by inspecting `tokenizer.encode("<image>")`.
-2. **`layer_num`** — the number of transformer layers in the model's LLM decoder.
+```bash
+# Every method x prune ratio on ChartQA, TextVQA, DocVQA and VizWiz
+bash scripts/accuracy_qwen_local.sh
 
-Add a new `elif` branch in the `get_kv_cache` function:
+# One method, one ratio, small smoke test
+TASKS=chartqa LIMIT=2 METHODS=dual_scored RATIOS=0.9 bash scripts/accuracy_qwen_local.sh
 
-```python
-elif model_type == "your-model-type":
-    image_token_id = <your_image_token_id>
-    layer_num = <your_layer_num>
+# ~500-sample lite splits from LMMs-Eval-Lite
+METHODS="h2o dual_scored" RATIOS="0.9 0.95" bash scripts/accuracy_qwen_lite.sh
+
+# ChartQA only
+bash scripts/accuracy_qwen_chartqa.sh
 ```
 
-Then set `MODEL_TYPE=your-model-type` as an environment variable when running evaluation.
+Results are written to `runs/<run-name>/<method>/prune_<ratio>/`. Slurm versions for cluster runs (V100,
+H100) are `scripts/accuracy_qwen*.slurm`.
 
-## Citation
+### Latency and memory profiling
 
-```bibtex
-@inproceedings{liu2026tgvkv,
-  title={TGV-KV: Text-Grounded KV Eviction for Vision-Language Models},
-  author={Liu, Jizhihui and Han, Ruizi and Zhang, Miao and Shao, Rui and Liu, Xuebo and Guan, Weili and Wang, Yaowei},
-  booktitle={International Conference on Machine Learning (ICML)},
-  year={2026}
-}
+```bash
+METHODS="h2o dual_scored compress_evict" RATIOS="0.8 0.9" NUM_SAMPLES=50 \
+  bash scripts/profile_qwen_chartqa.sh
+bash scripts/profile_qwen_long.sh   # longer generations
+```
+
+The profiler reports KV cache size, end-to-end latency, time per output token (TPOT) and peak GPU memory.
+Each run forces a fixed number of output tokens, so profiling runs cannot be used as accuracy scores.
+
+### Ablations and visualization
+
+```bash
+bash scripts/ablation_dual_scored.sh        # Dual-Scored components
+bash scripts/ablation_ce_visual_keep.sh     # Compress-Evict visual keep ratio
+bash scripts/ab_compress_evict.sh           # Compress-Evict allocator / text policy arms
+
+# Which visual patches each method keeps after prefill
+.venv-qwen/bin/python scripts/visualize_retained_kv.py --sample-index 0 --prune-ratio 0.9 \
+  --out runs/retained-kv-chartqa-0
+```
+
+### Tests
+
+```bash
+.venv-qwen/bin/python -m pytest tests/
+```
+
+## Efficiency results
+
+Qwen3-VL-8B-Instruct on ChartQA, FP16, eager attention, 1024 max image tokens.
+
+| Prune ratio | Method | KV (MiB) | E2E (s) | TPOT (ms) | Peak (MiB) |
+|:---:|:---|---:|---:|---:|---:|
+| 0.8 | StreamingLLM | 90.1 | 21.4 | 73.7 | 17,641 |
+| 0.8 | SnapKV | 90.1 | 22.1 | 78.1 | 17,641 |
+| 0.8 | H2O | 90.1 | 22.2 | 74.8 | 17,641 |
+| 0.8 | **Dual-Scored** | 75.2 | 22.4 | 75.4 | 17,431 |
+| 0.8 | **Compress-Evict** | 75.2 | 24.0 | 78.7 | 17,286 |
+| 0.9 | StreamingLLM | 45.0 | 22.9 | 74.5 | 17,496 |
+| 0.9 | SnapKV | 90.1 | 23.4 | 74.8 | 17,641 |
+| 0.9 | H2O | 45.0 | 24.4 | 78.4 | 17,496 |
+| 0.9 | **Dual-Scored** | 37.6 | 25.2 | 79.0 | 17,299 |
+| 0.9 | **Compress-Evict** | 37.5 | 25.4 | 77.2 | 17,248 |
+
+## Supported models
+
+| Model | `MODEL_TYPE` |
+|:---|:---|
+| Qwen3-VL-8B-Instruct | `qwen-8B` / `qwen-8B-video` |
+| Qwen3-VL-4B-Instruct | `qwen-4B` / `qwen-4B-video` |
+| Qwen2.5-VL-7B / 3B | `qwen2_5_vl_7B` / `qwen2_5_vl_3B` |
+| LLaVA-1.5-7B | `llava-7B` |
+| LLaVA-OneVision-Qwen2-0.5B | `llava-ov-0.5B` |
+
+Most experiments use Qwen3-VL-8B. To add a model, add its `(image_token_id, layer_num)` to `MODEL_CONFIGS` in
+`kv_caches/__init__.py`. If its attention module is not covered by `utils/model_*_patches.py`, add a patch
+there as well.
+
+## Repository layout
+
+```
+kv_caches/      eviction methods (base loop, baselines, dual_scored, compress_evict)
+utils/          generate() / attention patches, factorized visual attention
+scripts/        setup, accuracy, profiling, ablation and visualization scripts
+tests/          unit tests for the methods and the factor-attention kernel
+lmms-eval/      bundled evaluation toolkit
+runs/           experiment outputs
 ```
 
 ## Acknowledgements
 
-The evaluation is built upon [lmms-eval](https://github.com/EvolvingLMMs-Lab/lmms-eval). Our codebase is partly built with [PrefixKV](https://github.com/THU-MIG/PrefixKV) and [ElasticCache](https://github.com/liuzuyan/ElasticCache). We thank the all maintainers for the great implementations!
+Evaluation is built on [lmms-eval](https://github.com/EvolvingLMMs-Lab/lmms-eval). The repository started
+from [TGV-KV](https://arxiv.org/abs/2606.03075), which in turn builds on [PrefixKV](https://github.com/THU-MIG/PrefixKV)
+and [ElasticCache](https://github.com/liuzuyan/ElasticCache). Methods we build on include CSP (cross-modal
+attention split), MixKV (importance/diversity mixing), AttentionPack (low-rank KV compression), H2O, SnapKV and
+StreamingLLM.
