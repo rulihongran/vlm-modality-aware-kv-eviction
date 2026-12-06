@@ -105,6 +105,14 @@ bash scripts/accuracy_qwen_chartqa.sh
 Results are written to `runs/<run-name>/<method>/prune_<ratio>/`. Slurm versions for cluster runs (V100,
 H100) are `scripts/accuracy_qwen*.slurm`.
 
+To run a long job in the background, use `scripts/bg.sh`. It runs the command with `nohup` and writes the
+console output to `logs/<name>.log`. If that file already exists, a timestamp is added to the name.
+
+```bash
+METHODS=dual_scored RATIOS=0.9 bash scripts/bg.sh lite_accuracy bash scripts/accuracy_qwen_lite.sh
+tail -f logs/lite_accuracy.log
+```
+
 ### Latency and memory profiling
 
 ```bash
