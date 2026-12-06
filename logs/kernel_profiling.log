@@ -1,0 +1,258 @@
+nohup: ignoring input
+GPU 0: Tesla V100-PCIE-32GB
+OK: torch=2.8.0+cu128, transformers=4.57.3; Qwen3_VL import and CUDA FP16 passed
+index, name, memory.used [MiB], memory.total [MiB]
+0, Tesla V100-PCIE-32GB, 0 MiB, 32768 MiB
+Checkpoint=Qwen/Qwen3-VL-8B-Instruct GPU=0 Output=/root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict1-20261201-075715
+Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s]Loading checkpoint shards:  25%|██▌       | 1/4 [00:01<00:05,  1.83s/it]Loading checkpoint shards:  50%|█████     | 2/4 [00:03<00:03,  1.87s/it]Loading checkpoint shards:  75%|███████▌  | 3/4 [00:05<00:01,  1.87s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:06<00:00,  1.58s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:06<00:00,  1.68s/it]
+GPU=Tesla V100-PCIE-32GB weights=16725 MiB full KV=144 KiB/token
+docvqa_val: 2 samples, prompt tokens 887-3959
+[32m+++ Using dual_scored KV cache, prune_ratio=0.9, {'start_size': 4, 'cross_ratio': 0.5, 'vnorm_weight': 1.0, 'diversity': True, 'diversity_ref': 'local', 'neighbor_radius': 1, 'visual_grid': None, 'recency_weight': 1.0, 'recency_tau': 32.0, 'visual_share': None, 'recent_size': 8} +++[0m
+/root/11868/vlm-modality-aware-kv-eviction/.venv-qwen/lib/python3.12/site-packages/transformers/utils/generic.py:1014: UserWarning: `output_attentions=True` is not supported with `attn_implementation` other than ['eager', 'eager_paged', 'flex_attention']. Please use `model.set_attn_implementation('eager')` to enable capturing attention outputs.
+  warnings.warn(
+method=dual_scored ratio=0.9 samples=2 generated tokens/sample=32 (decode steps in total=62)
+KV_DECODE_EVICT=1
+CPU total = host wall time inside the range (batch 1 is launch-bound, so this is close to its share of latency, including time blocked in GPU syncs); per-call = CPU total / calls.
+
+== 1. Labelled regions
+region                                                     calls  CPU total ms  per call ms  per decode step ms
+kv::BaseKVCache.__call__                                      64       16003.4      250.054             258.120
+kv::BaseKVCache._decode                                       62       14046.4      226.554             226.554
+kv::BaseKVCache._evict                                      2304       10887.4        4.725             175.603
+kv::BaseKVCache._select                                     2052       10041.3        4.893             161.957
+kv::DualScoredKVCache._choose_heavy                         2052        7865.7        3.833             126.866
+model::decode_forward                                         62        6837.3      110.278             110.278
+kv::DualScoredKVCache.modality_scores                       2052        6708.9        3.269             108.209
+model::prefill_forward                                         2        4155.7     2077.862              67.028
+kv::DualScoredKVCache.decode_step                           2232        2255.3        1.010              36.376
+kv::BaseKVCache._prefill                                       2        1951.7      975.873              31.480
+kv::DualScoredKVCache.init_layer_state                        72        1537.6       21.356              24.800
+kv::DualScoredKVCache._diversity                              72        1431.5       19.882              23.089
+kv::BaseKVCache._top_mask                                   2052        1038.7        0.506              16.753
+kv::BaseKVCache.collect_online_prefill_attention              72         426.9        5.930               6.886
+kv::BaseKVCache._reduce_prefill                               72         424.0        5.889               6.839
+kv::BaseKVCache._valid_at_positions                         2304         377.6        0.164               6.091
+kv::DualScoredKVCache.prefill_scores                          72         327.1        4.543               5.276
+kv::BaseKVCache._cache_with_metadata                          64         244.6        3.822               3.945
+kv::BaseKVCache._group_heads                                2304         213.0        0.092               3.435
+kv::BaseKVCache.retention_counts                            2052          91.6        0.045               1.477
+kv::DualScoredKVCache.recent_window                         2052          38.8        0.019               0.627
+kv::DualScoredKVCache._neighbor_mean                          72          34.6        0.480               0.558
+kv::DualScoredKVCache._visual_runs                            72          26.8        0.373               0.433
+kv::DualScoredKVCache._ensure_modality                       144           3.9        0.027               0.062
+kv::BaseKVCache.pop_pending_attentions                        64           3.4        0.053               0.055
+kv::compressed_attention_mask                                 72           3.3        0.046               0.053
+kv::DualScoredKVCache._grid                                   72           2.1        0.029               0.033
+kv::BaseKVCache.begin_online_prefill                           2           0.3        0.134               0.004
+kv::BaseKVCache.finish_online_prefill                          2           0.1        0.049               0.002
+kv::BaseKVCache.set_pending_attentions                         2           0.0        0.022               0.001
+model::prefill_forward                                         2           0.0        0.000               0.000
+kv::BaseKVCache.begin_online_prefill                           2           0.0        0.000               0.000
+kv::BaseKVCache._reduce_prefill                               72           0.0        0.000               0.000
+kv::DualScoredKVCache.prefill_scores                          72           0.0        0.000               0.000
+kv::BaseKVCache._prefill                                       2           0.0        0.000               0.000
+kv::BaseKVCache._valid_at_positions                         2304           0.0        0.000               0.000
+kv::DualScoredKVCache.init_layer_state                        72           0.0        0.000               0.000
+kv::BaseKVCache._group_heads                                2304           0.0        0.000               0.000
+kv::DualScoredKVCache._diversity                              72           0.0        0.000               0.000
+kv::DualScoredKVCache._visual_runs                            72           0.0        0.000               0.000
+kv::DualScoredKVCache._neighbor_mean                          72           0.0        0.000               0.000
+kv::BaseKVCache._select                                     2052           0.0        0.000               0.000
+kv::DualScoredKVCache.modality_scores                       2052           0.0        0.000               0.000
+kv::BaseKVCache._top_mask                                   2052           0.0        0.000               0.000
+kv::BaseKVCache._evict                                      2052           0.0        0.000               0.000
+kv::BaseKVCache._cache_with_metadata                          64           0.0        0.000               0.000
+model::decode_forward                                         62           0.0        0.000               0.000
+kv::BaseKVCache._decode                                       62           0.0        0.000               0.000
+kv::DualScoredKVCache.decode_step                           2232           0.0        0.000               0.000
+(nested: a kv:: function's time includes the kv:: functions it calls; model::*_forward includes attention-side kv:: functions, eviction runs outside the forward)
+
+Wrote /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict1-20261201-075715/torch_profile/dual_scored_r0.9.txt
+method=dual_scored ratio=0.8 samples=2 generated tokens/sample=32 (decode steps in total=62)
+KV_DECODE_EVICT=1
+CPU total = host wall time inside the range (batch 1 is launch-bound, so this is close to its share of latency, including time blocked in GPU syncs); per-call = CPU total / calls.
+
+== 1. Labelled regions
+region                                                     calls  CPU total ms  per call ms  per decode step ms
+kv::BaseKVCache.__call__                                      64       16051.2      250.801             258.891
+kv::BaseKVCache._decode                                       62       14045.1      226.534             226.534
+kv::BaseKVCache._evict                                      2304       10636.2        4.616             171.552
+kv::BaseKVCache._select                                     1836        9795.4        5.335             157.991
+kv::DualScoredKVCache._choose_heavy                         1836        7656.0        4.170             123.485
+model::decode_forward                                         62        7241.5      116.798             116.798
+kv::DualScoredKVCache.modality_scores                       1836        6507.1        3.544             104.954
+model::prefill_forward                                         2        4171.1     2085.535              67.275
+kv::DualScoredKVCache.decode_step                           2232        2447.3        1.096              39.472
+kv::BaseKVCache._prefill                                       2        1999.8      999.924              32.256
+kv::DualScoredKVCache.init_layer_state                        72        1554.1       21.585              25.067
+kv::DualScoredKVCache._diversity                              72        1441.7       20.023              23.253
+kv::BaseKVCache._top_mask                                   1836        1030.1        0.561              16.615
+kv::BaseKVCache.collect_online_prefill_attention              72         423.3        5.879               6.827
+kv::BaseKVCache._reduce_prefill                               72         420.0        5.834               6.775
+kv::BaseKVCache._valid_at_positions                         2304         413.5        0.179               6.669
+kv::DualScoredKVCache.prefill_scores                          72         324.2        4.502               5.228
+kv::BaseKVCache._cache_with_metadata                          64         245.3        3.833               3.956
+kv::BaseKVCache._group_heads                                2304         233.6        0.101               3.768
+kv::BaseKVCache.retention_counts                            1836          99.3        0.054               1.602
+kv::DualScoredKVCache.recent_window                         1836          42.6        0.023               0.687
+kv::DualScoredKVCache._neighbor_mean                          72          37.5        0.521               0.605
+kv::DualScoredKVCache._visual_runs                            72          29.2        0.406               0.471
+kv::DualScoredKVCache._ensure_modality                       144           4.3        0.030               0.069
+kv::BaseKVCache.pop_pending_attentions                        64           4.2        0.066               0.068
+kv::compressed_attention_mask                                 72           3.6        0.050               0.059
+kv::DualScoredKVCache._grid                                   72           2.4        0.034               0.039
+kv::BaseKVCache.begin_online_prefill                           2           0.4        0.220               0.007
+kv::BaseKVCache.finish_online_prefill                          2           0.1        0.058               0.002
+kv::BaseKVCache.set_pending_attentions                         2           0.1        0.025               0.001
+model::prefill_forward                                         2           0.0        0.000               0.000
+kv::BaseKVCache.begin_online_prefill                           2           0.0        0.000               0.000
+kv::BaseKVCache._reduce_prefill                               72           0.0        0.000               0.000
+kv::DualScoredKVCache.prefill_scores                          72           0.0        0.000               0.000
+kv::BaseKVCache._prefill                                       2           0.0        0.000               0.000
+kv::BaseKVCache._valid_at_positions                         2304           0.0        0.000               0.000
+kv::DualScoredKVCache.init_layer_state                        72           0.0        0.000               0.000
+kv::BaseKVCache._group_heads                                2304           0.0        0.000               0.000
+kv::DualScoredKVCache._diversity                              72           0.0        0.000               0.000
+kv::DualScoredKVCache._visual_runs                            72           0.0        0.000               0.000
+kv::DualScoredKVCache._neighbor_mean                          72           0.0        0.000               0.000
+kv::BaseKVCache._select                                     1836           0.0        0.000               0.000
+kv::DualScoredKVCache.modality_scores                       1836           0.0        0.000               0.000
+kv::BaseKVCache._top_mask                                   1836           0.0        0.000               0.000
+kv::BaseKVCache._evict                                      1836           0.0        0.000               0.000
+kv::BaseKVCache._cache_with_metadata                          64           0.0        0.000               0.000
+model::decode_forward                                         62           0.0        0.000               0.000
+kv::BaseKVCache._decode                                       62           0.0        0.000               0.000
+kv::DualScoredKVCache.decode_step                           2232           0.0        0.000               0.000
+(nested: a kv:: function's time includes the kv:: functions it calls; model::*_forward includes attention-side kv:: functions, eviction runs outside the forward)
+
+Wrote /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict1-20261201-075715/torch_profile/dual_scored_r0.8.txt
+method=compress_evict ratio=0.9 samples=2 generated tokens/sample=32 (decode steps in total=62)
+KV_DECODE_EVICT=1
+CPU total = host wall time inside the range (batch 1 is launch-bound, so this is close to its share of latency, including time blocked in GPU syncs); per-call = CPU total / calls.
+
+== 1. Labelled regions
+region                                                     calls  CPU total ms  per call ms  per decode step ms
+kv::BaseKVCache.__call__                                      64       11365.0      177.578             183.306
+kv::CompressEvictKVCache._decode                              62        8310.2      134.035             134.035
+model::decode_forward                                         62        8208.8      132.401             132.401
+kv::CompressEvictKVCache._evict_text                        2304        6537.7        2.838             105.447
+model::prefill_forward                                         2        4172.4     2086.180              67.296
+kv::BaseKVCache._evict                                      2304        4120.7        1.789              66.464
+kv::BaseKVCache._select                                     2052        3415.2        1.664              55.084
+kv::CompressEvictKVCache._prefill                              2        2988.0     1493.992              48.193
+kv::CompressEvictKVCache.text_scores                        2304        2193.9        0.952              35.386
+kv::LowRankVisualLayer.attention_forward                    2232        1992.6        0.893              32.139
+kv::factorized_visual_attention                             2232        1902.7        0.852              30.688
+kv::CompressEvictKVCache._padded_indices                       4        1278.9      319.718              20.627
+kv::CompressEvictKVCache._low_rank                           144        1180.1        8.195              19.034
+kv::BaseKVCache._choose_heavy                               2052        1175.9        0.573              18.967
+kv::BaseKVCache._top_mask                                   2124        1137.1        0.535              18.340
+kv::BaseKVCache.collect_online_prefill_attention              72         426.3        5.921               6.876
+kv::BaseKVCache._reduce_prefill                               72         423.2        5.878               6.826
+kv::BaseKVCache._valid_at_positions                         2234         378.0        0.169               6.097
+kv::CompressEvictKVCache.prefill_scores                       72         328.1        4.557               5.292
+kv::LowRankVisualLayer.update                               2232         279.1        0.125               4.502
+kv::BaseKVCache._group_heads                                2304         218.8        0.095               3.529
+kv::CompressEvictKVCache._select_visual                       72         161.3        2.241               2.602
+kv::CompressEvictKVCache._build_cache                         64         126.2        1.972               2.036
+kv::CompressEvictKVCache.text_budget                        2304          66.3        0.029               1.069
+kv::CompressEvictKVCache._init_text_state                     72          60.4        0.839               0.975
+kv::LowRankVisualLayer.stored_elements                      2376          46.8        0.020               0.756
+kv::CompressEvictKVCache.retention_counts                   2052          43.2        0.021               0.696
+kv::LowRankVisualLayer.get_seq_length                        124           5.8        0.047               0.093
+kv::CompressEvictKVCache._fit_ranks                           72           3.7        0.051               0.059
+kv::compressed_attention_mask                                 72           3.5        0.049               0.057
+kv::BaseKVCache.pop_pending_attentions                        64           2.7        0.043               0.044
+kv::CompressEvictKVCache.reserved_text                        72           2.4        0.033               0.038
+kv::CompressEvictKVCache._ranks                               72           1.5        0.021               0.024
+kv::BaseKVCache.begin_online_prefill                           2           0.3        0.138               0.004
+kv::BaseKVCache.finish_online_prefill                          2           0.1        0.057               0.002
+kv::BaseKVCache.set_pending_attentions                         2           0.0        0.023               0.001
+model::prefill_forward                                         2           0.0        0.000               0.000
+kv::BaseKVCache.begin_online_prefill                           2           0.0        0.000               0.000
+kv::BaseKVCache._reduce_prefill                               72           0.0        0.000               0.000
+kv::CompressEvictKVCache.prefill_scores                       72           0.0        0.000               0.000
+kv::CompressEvictKVCache._prefill                              2           0.0        0.000               0.000
+kv::BaseKVCache._valid_at_positions                         2234           0.0        0.000               0.000
+kv::CompressEvictKVCache._padded_indices                       4           0.0        0.000               0.000
+kv::CompressEvictKVCache._select_visual                       72           0.0        0.000               0.000
+kv::BaseKVCache._top_mask                                   2124           0.0        0.000               0.000
+kv::CompressEvictKVCache._low_rank                           144           0.0        0.000               0.000
+kv::BaseKVCache._group_heads                                2304           0.0        0.000               0.000
+kv::CompressEvictKVCache._init_text_state                     72           0.0        0.000               0.000
+kv::CompressEvictKVCache.text_scores                        2304           0.0        0.000               0.000
+kv::BaseKVCache._select                                     2052           0.0        0.000               0.000
+kv::BaseKVCache._evict                                      2052           0.0        0.000               0.000
+kv::CompressEvictKVCache._build_cache                         64           0.0        0.000               0.000
+model::decode_forward                                         62           0.0        0.000               0.000
+kv::LowRankVisualLayer.update                               2232           0.0        0.000               0.000
+kv::factorized_visual_attention                             2232           0.0        0.000               0.000
+kv::CompressEvictKVCache._decode                              62           0.0        0.000               0.000
+(nested: a kv:: function's time includes the kv:: functions it calls; model::*_forward includes attention-side kv:: functions, eviction runs outside the forward)
+
+Wrote /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict1-20261201-075715/torch_profile/compress_evict_r0.9.txt
+method=compress_evict ratio=0.8 samples=2 generated tokens/sample=32 (decode steps in total=62)
+KV_DECODE_EVICT=1
+CPU total = host wall time inside the range (batch 1 is launch-bound, so this is close to its share of latency, including time blocked in GPU syncs); per-call = CPU total / calls.
+
+== 1. Labelled regions
+region                                                     calls  CPU total ms  per call ms  per decode step ms
+kv::BaseKVCache.__call__                                      64       12261.6      191.588             197.768
+model::decode_forward                                         62        8631.5      139.217             139.217
+kv::CompressEvictKVCache._decode                              62        8017.4      129.313             129.313
+kv::CompressEvictKVCache._evict_text                        2304        6224.6        2.702             100.397
+kv::CompressEvictKVCache._prefill                              2        4180.7     2090.337              67.430
+model::prefill_forward                                         2        4166.7     2083.345              67.205
+kv::BaseKVCache._evict                                      2304        3776.8        1.639              60.916
+kv::BaseKVCache._select                                     1836        3130.1        1.705              50.485
+kv::CompressEvictKVCache._low_rank                           144        2357.3       16.370              38.020
+kv::CompressEvictKVCache.text_scores                        2304        2218.2        0.963              35.777
+kv::LowRankVisualLayer.attention_forward                    2232        2173.9        0.974              35.064
+kv::factorized_visual_attention                             2232        2081.2        0.932              33.568
+kv::CompressEvictKVCache._padded_indices                       4        1275.2      318.805              20.568
+kv::BaseKVCache._choose_heavy                               1836        1053.4        0.574              16.991
+kv::BaseKVCache._top_mask                                   1908        1020.3        0.535              16.457
+kv::BaseKVCache.collect_online_prefill_attention              72         419.9        5.833               6.773
+kv::BaseKVCache._reduce_prefill                               72         417.0        5.791               6.725
+kv::BaseKVCache._valid_at_positions                         2234         390.4        0.175               6.297
+kv::CompressEvictKVCache.prefill_scores                       72         321.0        4.458               5.177
+kv::LowRankVisualLayer.update                               2232         286.4        0.128               4.620
+kv::BaseKVCache._group_heads                                2304         223.6        0.097               3.606
+kv::CompressEvictKVCache._select_visual                       72         160.6        2.230               2.590
+kv::CompressEvictKVCache._build_cache                         64         125.8        1.965               2.028
+kv::CompressEvictKVCache.text_budget                        2304          67.4        0.029               1.087
+kv::CompressEvictKVCache._init_text_state                     72          64.4        0.895               1.039
+kv::LowRankVisualLayer.stored_elements                      2376          43.9        0.018               0.708
+kv::CompressEvictKVCache.retention_counts                   1836          38.3        0.021               0.617
+kv::LowRankVisualLayer.get_seq_length                        124           5.9        0.047               0.094
+kv::CompressEvictKVCache._fit_ranks                           72           3.6        0.050               0.058
+kv::compressed_attention_mask                                 72           3.5        0.049               0.057
+kv::BaseKVCache.pop_pending_attentions                        64           2.7        0.043               0.044
+kv::CompressEvictKVCache.reserved_text                        72           2.4        0.033               0.038
+kv::CompressEvictKVCache._ranks                               72           1.5        0.021               0.024
+kv::BaseKVCache.begin_online_prefill                           2           0.3        0.148               0.005
+kv::BaseKVCache.finish_online_prefill                          2           0.1        0.045               0.001
+kv::BaseKVCache.set_pending_attentions                         2           0.0        0.019               0.001
+model::prefill_forward                                         2           0.0        0.000               0.000
+kv::BaseKVCache.begin_online_prefill                           2           0.0        0.000               0.000
+kv::BaseKVCache._reduce_prefill                               72           0.0        0.000               0.000
+kv::CompressEvictKVCache.prefill_scores                       72           0.0        0.000               0.000
+kv::CompressEvictKVCache._prefill                              2           0.0        0.000               0.000
+kv::BaseKVCache._valid_at_positions                         2234           0.0        0.000               0.000
+kv::CompressEvictKVCache._padded_indices                       4           0.0        0.000               0.000
+kv::CompressEvictKVCache._select_visual                       72           0.0        0.000               0.000
+kv::BaseKVCache._top_mask                                   1908           0.0        0.000               0.000
+kv::CompressEvictKVCache._low_rank                           144           0.0        0.000               0.000
+kv::BaseKVCache._group_heads                                2304           0.0        0.000               0.000
+kv::CompressEvictKVCache._init_text_state                     72           0.0        0.000               0.000
+kv::CompressEvictKVCache.text_scores                        2304           0.0        0.000               0.000
+kv::BaseKVCache._select                                     1836           0.0        0.000               0.000
+kv::BaseKVCache._evict                                      1836           0.0        0.000               0.000
+kv::CompressEvictKVCache._build_cache                         64           0.0        0.000               0.000
+model::decode_forward                                         62           0.0        0.000               0.000
+kv::LowRankVisualLayer.update                               2232           0.0        0.000               0.000
+kv::factorized_visual_attention                             2232           0.0        0.000               0.000
+kv::CompressEvictKVCache._decode                              62           0.0        0.000               0.000
+(nested: a kv:: function's time includes the kv:: functions it calls; model::*_forward includes attention-side kv:: functions, eviction runs outside the forward)
+
+Wrote /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict1-20261201-075715/torch_profile/compress_evict_r0.8.txt

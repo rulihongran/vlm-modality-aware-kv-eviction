@@ -1,0 +1,62 @@
+Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s]Loading checkpoint shards:  25%|██▌       | 1/4 [00:01<00:05,  1.94s/it]Loading checkpoint shards:  50%|█████     | 2/4 [00:03<00:03,  1.93s/it]Loading checkpoint shards:  75%|███████▌  | 3/4 [00:05<00:01,  1.93s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:06<00:00,  1.61s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:06<00:00,  1.73s/it]
+GPU=Tesla V100-PCIE-32GB weights=16725 MiB full KV=144 KiB/token
+docvqa_val: 3 samples, prompt tokens 887-4014
+== full ratio=0.0: 1 warmup + 3 samples
+  [full 0.0] sample 1/3: prompt=3959 e2e=20.7s TPOT=66.6ms
+  [full 0.0] sample 2/3: prompt=887 e2e=17.6s TPOT=67.4ms
+  [full 0.0] sample 3/3: prompt=4014 e2e=20.3s TPOT=65.3ms
+           full ratio=0.0  KV=  451.2 MiB (100.0% of full)  e2e=19.556s  TTFT= 2.617s  TPOT=  66.4ms (last   66.4ms)  resident +   598 MiB  decode peak=  17373 MiB (+   648 over weights)
+== streamingllm ratio=0.9: 1 warmup + 3 samples
+[32m+++ Using streamingllm KV cache, prune_ratio=0.9, {'start_size': 4} +++[0m
+/root/11868/vlm-modality-aware-kv-eviction/.venv-qwen/lib/python3.12/site-packages/transformers/utils/generic.py:1014: UserWarning: `output_attentions=True` is not supported with `attn_implementation` other than ['eager', 'eager_paged', 'flex_attention']. Please use `model.set_attn_implementation('eager')` to enable capturing attention outputs.
+  warnings.warn(
+  [streamingllm 0.9] sample 1/3: prompt=3959 e2e=22.3s TPOT=72.2ms
+  [streamingllm 0.9] sample 2/3: prompt=887 e2e=18.7s TPOT=71.8ms
+  [streamingllm 0.9] sample 3/3: prompt=4014 e2e=22.9s TPOT=74.5ms
+   streamingllm ratio=0.9  KV=   45.0 MiB (10.0% of full)  e2e=21.310s  TTFT= 2.735s  TPOT=  72.8ms (last   73.3ms)  resident +   726 MiB  decode peak=  17496 MiB (+   771 over weights)
+== streamingllm ratio=0.8: 1 warmup + 3 samples
+  [streamingllm 0.8] sample 1/3: prompt=3959 e2e=22.7s TPOT=73.7ms
+  [streamingllm 0.8] sample 2/3: prompt=887 e2e=19.1s TPOT=73.4ms
+  [streamingllm 0.8] sample 3/3: prompt=4014 e2e=22.3s TPOT=72.4ms
+   streamingllm ratio=0.8  KV=   90.1 MiB (20.0% of full)  e2e=21.390s  TTFT= 2.734s  TPOT=  73.2ms (last   73.7ms)  resident +   824 MiB  decode peak=  17641 MiB (+   916 over weights)
+== h2o ratio=0.9: 1 warmup + 3 samples
+  [h2o 0.9] sample 1/3: prompt=3959 e2e=24.4s TPOT=78.4ms
+  [h2o 0.9] sample 2/3: prompt=887 e2e=20.2s TPOT=77.2ms
+  [h2o 0.9] sample 3/3: prompt=4014 e2e=24.1s TPOT=77.5ms
+            h2o ratio=0.9  KV=   45.0 MiB (10.0% of full)  e2e=22.906s  TTFT= 3.089s  TPOT=  77.7ms (last   77.8ms)  resident +   726 MiB  decode peak=  17496 MiB (+   771 over weights)
+== h2o ratio=0.8: 1 warmup + 3 samples
+  [h2o 0.8] sample 1/3: prompt=3959 e2e=23.8s TPOT=74.3ms
+  [h2o 0.8] sample 2/3: prompt=887 e2e=19.4s TPOT=74.4ms
+  [h2o 0.8] sample 3/3: prompt=4014 e2e=23.4s TPOT=74.8ms
+            h2o ratio=0.8  KV=   90.1 MiB (20.0% of full)  e2e=22.217s  TTFT= 3.215s  TPOT=  74.5ms (last   72.7ms)  resident +   824 MiB  decode peak=  17641 MiB (+   916 over weights)
+== snapkv ratio=0.9: 1 warmup + 3 samples
+  [snapkv 0.9] sample 1/3: prompt=3959 e2e=24.4s TPOT=80.3ms
+  [snapkv 0.9] sample 2/3: prompt=887 e2e=20.2s TPOT=77.6ms
+  [snapkv 0.9] sample 3/3: prompt=4014 e2e=23.5s TPOT=77.0ms
+         snapkv ratio=0.9  KV=   45.0 MiB (10.0% of full)  e2e=22.719s  TTFT= 2.754s  TPOT=  78.3ms (last   77.9ms)  resident +   726 MiB  decode peak=  17496 MiB (+   771 over weights)
+== snapkv ratio=0.8: 1 warmup + 3 samples
+  [snapkv 0.8] sample 1/3: prompt=3959 e2e=23.8s TPOT=78.1ms
+  [snapkv 0.8] sample 2/3: prompt=887 e2e=19.4s TPOT=74.4ms
+  [snapkv 0.8] sample 3/3: prompt=4014 e2e=22.9s TPOT=74.6ms
+         snapkv ratio=0.8  KV=   90.1 MiB (20.0% of full)  e2e=22.045s  TTFT= 2.744s  TPOT=  75.7ms (last   75.6ms)  resident +   824 MiB  decode peak=  17641 MiB (+   916 over weights)
+== dual_scored ratio=0.9: 1 warmup + 3 samples
+  [dual_scored 0.9] sample 1/3: prompt=3959 e2e=26.3s TPOT=83.2ms
+  [dual_scored 0.9] sample 2/3: prompt=887 e2e=21.0s TPOT=79.8ms
+  [dual_scored 0.9] sample 3/3: prompt=4014 e2e=25.3s TPOT=79.5ms
+    dual_scored ratio=0.9  KV=   45.0 MiB (10.0% of full)  e2e=24.183s  TTFT= 3.568s  TPOT=  80.8ms (last   81.1ms)  resident +   728 MiB  decode peak=  17498 MiB (+   774 over weights)
+== dual_scored ratio=0.8: 1 warmup + 3 samples
+  [dual_scored 0.8] sample 1/3: prompt=3959 e2e=25.2s TPOT=79.0ms
+  [dual_scored 0.8] sample 2/3: prompt=887 e2e=20.5s TPOT=78.0ms
+  [dual_scored 0.8] sample 3/3: prompt=4014 e2e=25.1s TPOT=78.9ms
+    dual_scored ratio=0.8  KV=   90.1 MiB (20.0% of full)  e2e=23.617s  TTFT= 3.563s  TPOT=  78.6ms (last   81.0ms)  resident +   828 MiB  decode peak=  17645 MiB (+   921 over weights)
+== compress_evict ratio=0.9: 1 warmup + 3 samples
+  [compress_evict 0.9] sample 1/3: prompt=3959 e2e=26.4s TPOT=80.9ms
+  [compress_evict 0.9] sample 2/3: prompt=887 e2e=22.3s TPOT=83.8ms
+  [compress_evict 0.9] sample 3/3: prompt=4014 e2e=26.1s TPOT=80.0ms
+ compress_evict ratio=0.9  KV=   45.0 MiB (10.0% of full)  e2e=24.896s  TTFT= 4.097s  TPOT=  81.6ms (last   81.1ms)  resident +   693 MiB  decode peak=  17425 MiB (+   700 over weights)
+== compress_evict ratio=0.8: 1 warmup + 3 samples
+  [compress_evict 0.8] sample 1/3: prompt=3959 e2e=26.8s TPOT=79.3ms
+  [compress_evict 0.8] sample 2/3: prompt=887 e2e=22.2s TPOT=82.3ms
+  [compress_evict 0.8] sample 3/3: prompt=4014 e2e=27.2s TPOT=80.8ms
+ compress_evict ratio=0.8  KV=   90.1 MiB (20.0% of full)  e2e=25.379s  TTFT= 4.768s  TPOT=  80.8ms (last   79.8ms)  resident +   738 MiB  decode peak=  17470 MiB (+   746 over weights)
+Wrote /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict1-20261201-083345/samples.csv and /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict1-20261201-083345/summary.csv

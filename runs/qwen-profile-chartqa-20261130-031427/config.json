@@ -1,0 +1,21 @@
+{
+  "args": {
+    "ckpt": "Qwen/Qwen3-VL-8B-Instruct",
+    "task": "chartqa",
+    "num_samples": 50,
+    "gen_tokens": 16,
+    "warmup": 2,
+    "seed": 1234,
+    "methods": "full streamingllm h2o snapkv dual_scored compress_evict",
+    "ratios": "0.9 0.8",
+    "dtype": "float16",
+    "min_pixels": 200704,
+    "max_pixels": 1605632,
+    "out": "/root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-chartqa-20261130-031427"
+  },
+  "torch": "2.8.0+cu128",
+  "git_commit": "deda5dcbc36cfcd2997817dc23635ce556e72d27",
+  "environment": {
+    "OMP_NUM_THREADS": "6"
+  }
+}

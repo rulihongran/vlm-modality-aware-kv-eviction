@@ -7,7 +7,7 @@ metric_list:
 dataset_path: lmms-lab/LMMs-Eval-Lite
 dataset_name: docvqa_val
 dataset_kwargs:
-  token: True
+  token: null  # Use a saved HF token if available; allow public anonymous access.
 output_type: generate_until
 doc_to_visual: !function utils.docvqa_doc_to_visual
 doc_to_text: !function utils.docvqa_doc_to_text

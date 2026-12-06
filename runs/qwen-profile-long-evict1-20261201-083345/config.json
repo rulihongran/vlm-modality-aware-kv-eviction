@@ -1,0 +1,28 @@
+{
+  "args": {
+    "ckpt": "Qwen/Qwen3-VL-8B-Instruct",
+    "task": "docvqa_val",
+    "num_samples": 3,
+    "gen_tokens": 256,
+    "warmup": 1,
+    "seed": 1234,
+    "methods": "full streamingllm h2o snapkv dual_scored compress_evict",
+    "ratios": "0.9 0.8",
+    "dtype": "float16",
+    "min_pixels": 200704,
+    "max_pixels": 4194304,
+    "vision_attn": "sdpa",
+    "out": "/root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict1-20261201-083345",
+    "torch_profile": 0,
+    "torch_profile_tokens": 32,
+    "torch_profile_rows": 30,
+    "torch_profile_trace": false,
+    "torch_profile_only": false
+  },
+  "torch": "2.8.0+cu128",
+  "git_commit": "d7ccf4af58191f85a9ee9b981cd15e953ecd45a4",
+  "environment": {
+    "KV_DECODE_EVICT": "1",
+    "OMP_NUM_THREADS": "6"
+  }
+}

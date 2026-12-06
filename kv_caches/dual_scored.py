@@ -74,9 +74,10 @@ class DualScoredKVCache(BaseKVCache):
             list(layers) for _ in range(7)
         )
         self.redundancy = list(layers)  # [B, Hkv], fixed after prefill
-        self.aligned_state = BaseKVCache.aligned_state + (
-            "vis", "self_sum", "self_cnt", "cross_sum", "cross_cnt", "vnorm", "div"
-        )
+        self.aligned_state = BaseKVCache.aligned_state + self.modality_state
+        self.stacked_extra = ("redundancy",)
+
+    modality_state = ("vis", "self_sum", "self_cnt", "cross_sum", "cross_cnt", "vnorm", "div")
 
     def recent_window(self, budget):
         return self.recent_size
@@ -197,23 +198,23 @@ class DualScoredKVCache(BaseKVCache):
     # ---------------------------------------------------------------- decode
 
     def decode_step(self, idx, attn):
+        """One layer (states [B, Hkv, n], attn [B, Hq, q, n]) or ALL_LAYERS (states [L, ...], attn [L, ...])."""
         seq_len = self.token_pos[idx].shape[-1]
         num_new = seq_len - self.vis[idx].shape[-1]
         if num_new > 0:
-            for name in ("vis", "self_sum", "self_cnt", "cross_sum", "cross_cnt", "vnorm", "div"):
-                state = getattr(self, name)
-                pad = torch.zeros(*state[idx].shape[:2], num_new, dtype=state[idx].dtype, device=state[idx].device)
-                state[idx] = torch.cat([state[idx], pad], dim=-1)
+            for name in self.modality_state:
+                state = getattr(self, name)[idx]
+                self._put(name, idx, torch.cat([state, state.new_zeros((*state.shape[:-1], num_new))], dim=-1))
         if attn is None:
             return
         # Generated tokens are text queries: intra-modality for text keys, inter-modality for visual keys.
-        received = self._group_heads(attn.sum(dim=-2), self.vis[idx].shape[1])
-        num_queries = attn.shape[-2]
         vis = self.vis[idx]
-        self.cross_sum[idx] = self.cross_sum[idx] + torch.where(vis, received, 0.0)
-        self.cross_cnt[idx] = self.cross_cnt[idx] + vis.float() * num_queries
-        self.self_sum[idx] = self.self_sum[idx] + torch.where(vis, 0.0, received)
-        self.self_cnt[idx] = self.self_cnt[idx] + (~vis).float() * num_queries
+        received = self._group_heads(attn.sum(dim=-2), vis.shape[-2], dim=-2)
+        num_queries = attn.shape[-2]
+        self._put("cross_sum", idx, self.cross_sum[idx] + torch.where(vis, received, 0.0))
+        self._put("cross_cnt", idx, self.cross_cnt[idx] + vis.float() * num_queries)
+        self._put("self_sum", idx, self.self_sum[idx] + torch.where(vis, 0.0, received))
+        self._put("self_cnt", idx, self.self_cnt[idx] + (~vis).float() * num_queries)
 
     # ---------------------------------------------------------------- scoring and selection
 
@@ -253,7 +254,7 @@ class DualScoredKVCache(BaseKVCache):
         if layer_idx is None:
             return super()._choose_heavy(ranking, candidates, remaining)
         scores = self.modality_scores(layer_idx)
-        self.scores[layer_idx] = scores  # exposed for analysis
+        self._put("scores", layer_idx, scores)  # exposed for analysis
         if self.visual_share is None:
             return self._top_mask(scores, candidates, remaining)
         # Fixed split; whatever one modality cannot use goes to the other.

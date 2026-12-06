@@ -20,7 +20,8 @@ class H2OCache(BaseKVCache):
         return torch.einsum("bhqk,bq->bhk", attn, query_mask)
 
     def update_scores(self, scores, attn):
-        return scores + self._group_heads(attn.sum(dim=-2), scores.shape[1])
+        # attn [..., Hq, q, n] -> attention received per key [..., Hkv, n]; [...] is [B] or [L, B].
+        return scores + self._group_heads(attn.sum(dim=-2), scores.shape[-2], dim=-2)
 
     def recent_window(self, budget):
         return int(budget * self.recent_ratio)

@@ -5,7 +5,7 @@
 set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export TASKS=chartqa
-export RATIOS="${RATIOS:-0.95 0.5}"
+export RATIOS="${RATIOS:-0.9 0.8}"
 export GEN_TOKENS="${GEN_TOKENS:-16}"
 export OUTPUT_ROOT="${OUTPUT_ROOT:-$project_dir/runs/qwen-profile-chartqa-$(date +%Y%m%d-%H%M%S)}"
 exec bash "$project_dir/scripts/profile_qwen_local.sh" "$@"

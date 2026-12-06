@@ -1,0 +1,115 @@
+Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s]Loading checkpoint shards:  25%|██▌       | 1/4 [00:03<00:09,  3.10s/it]Loading checkpoint shards:  50%|█████     | 2/4 [00:05<00:05,  2.60s/it]Loading checkpoint shards:  75%|███████▌  | 3/4 [00:08<00:02,  2.84s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:09<00:00,  2.26s/it]Loading checkpoint shards: 100%|██████████| 4/4 [00:09<00:00,  2.46s/it]
+GPU=Tesla V100-PCIE-32GB weights=16725 MiB full KV=144 KiB/token
+docvqa_val: 20 samples, prompt tokens 887-4020
+== full ratio=0.0: 1 warmup + 20 samples
+  [full 0.0] sample 1/20: prompt=3959 e2e=20.4s TPOT=65.3ms
+  [full 0.0] sample 2/20: prompt=887 e2e=17.2s TPOT=65.8ms
+  [full 0.0] sample 3/20: prompt=4014 e2e=20.8s TPOT=67.1ms
+  [full 0.0] sample 4/20: prompt=887 e2e=17.7s TPOT=67.7ms
+  [full 0.0] sample 5/20: prompt=888 e2e=18.0s TPOT=69.0ms
+  [full 0.0] sample 6/20: prompt=2017 e2e=18.5s TPOT=67.3ms
+  [full 0.0] sample 7/20: prompt=4020 e2e=20.5s TPOT=65.8ms
+  [full 0.0] sample 8/20: prompt=3943 e2e=20.5s TPOT=65.5ms
+  [full 0.0] sample 9/20: prompt=1417 e2e=17.5s TPOT=65.3ms
+  [full 0.0] sample 10/20: prompt=3950 e2e=20.2s TPOT=65.2ms
+  [full 0.0] sample 11/20: prompt=1423 e2e=17.6s TPOT=65.9ms
+  [full 0.0] sample 12/20: prompt=4017 e2e=21.1s TPOT=67.7ms
+  [full 0.0] sample 13/20: prompt=4019 e2e=21.2s TPOT=67.8ms
+  [full 0.0] sample 14/20: prompt=3843 e2e=20.9s TPOT=67.8ms
+  [full 0.0] sample 15/20: prompt=1418 e2e=17.9s TPOT=67.2ms
+  [full 0.0] sample 16/20: prompt=3840 e2e=20.1s TPOT=66.0ms
+  [full 0.0] sample 17/20: prompt=3855 e2e=20.5s TPOT=66.1ms
+  [full 0.0] sample 18/20: prompt=3850 e2e=20.2s TPOT=65.7ms
+  [full 0.0] sample 19/20: prompt=1427 e2e=17.6s TPOT=65.8ms
+  [full 0.0] sample 20/20: prompt=3843 e2e=20.6s TPOT=66.4ms
+           full ratio=0.0  KV=  440.3 MiB (100.0% of full)  e2e=19.441s  TTFT= 2.477s  TPOT=  66.5ms (last   67.0ms)  resident +  1105 MiB  decode peak=  17880 MiB (+  1155 over weights)
+== dual_scored ratio=0.9: 1 warmup + 20 samples
+[32m+++ Using dual_scored KV cache, prune_ratio=0.9, {'start_size': 4, 'cross_ratio': 0.5, 'vnorm_weight': 1.0, 'diversity': True, 'diversity_ref': 'local', 'neighbor_radius': 1, 'visual_grid': None, 'recency_weight': 1.0, 'recency_tau': 32.0, 'visual_share': None, 'recent_size': 8} +++[0m
+  [dual_scored 0.9] sample 1/20: prompt=3959 e2e=22.3s TPOT=67.6ms
+  [dual_scored 0.9] sample 2/20: prompt=887 e2e=17.3s TPOT=65.5ms
+  [dual_scored 0.9] sample 3/20: prompt=4014 e2e=21.5s TPOT=64.8ms
+  [dual_scored 0.9] sample 4/20: prompt=887 e2e=17.1s TPOT=64.7ms
+  [dual_scored 0.9] sample 5/20: prompt=888 e2e=17.1s TPOT=64.6ms
+  [dual_scored 0.9] sample 6/20: prompt=2017 e2e=18.1s TPOT=64.2ms
+  [dual_scored 0.9] sample 7/20: prompt=4020 e2e=21.6s TPOT=65.0ms
+  [dual_scored 0.9] sample 8/20: prompt=3943 e2e=22.0s TPOT=66.5ms
+  [dual_scored 0.9] sample 9/20: prompt=1417 e2e=17.8s TPOT=65.6ms
+  [dual_scored 0.9] sample 10/20: prompt=3950 e2e=21.6s TPOT=65.6ms
+  [dual_scored 0.9] sample 11/20: prompt=1423 e2e=17.7s TPOT=64.9ms
+  [dual_scored 0.9] sample 12/20: prompt=4017 e2e=21.9s TPOT=65.5ms
+  [dual_scored 0.9] sample 13/20: prompt=4019 e2e=21.9s TPOT=65.7ms
+  [dual_scored 0.9] sample 14/20: prompt=3843 e2e=21.4s TPOT=65.0ms
+  [dual_scored 0.9] sample 15/20: prompt=1418 e2e=17.7s TPOT=65.2ms
+  [dual_scored 0.9] sample 16/20: prompt=3840 e2e=21.3s TPOT=65.8ms
+  [dual_scored 0.9] sample 17/20: prompt=3855 e2e=21.9s TPOT=67.1ms
+  [dual_scored 0.9] sample 18/20: prompt=3850 e2e=21.7s TPOT=66.5ms
+  [dual_scored 0.9] sample 19/20: prompt=1427 e2e=18.0s TPOT=66.1ms
+  [dual_scored 0.9] sample 20/20: prompt=3843 e2e=21.5s TPOT=65.4ms
+    dual_scored ratio=0.9  KV=   76.2 MiB (19.5% of full)  e2e=20.073s  TTFT= 3.352s  TPOT=  65.6ms (last   65.4ms)  resident +  1834 MiB  decode peak=  18567 MiB (+  1843 over weights)
+== dual_scored ratio=0.8: 1 warmup + 20 samples
+  [dual_scored 0.8] sample 1/20: prompt=3959 e2e=21.7s TPOT=65.4ms
+  [dual_scored 0.8] sample 2/20: prompt=887 e2e=17.5s TPOT=66.1ms
+  [dual_scored 0.8] sample 3/20: prompt=4014 e2e=21.6s TPOT=65.0ms
+  [dual_scored 0.8] sample 4/20: prompt=887 e2e=17.4s TPOT=65.8ms
+  [dual_scored 0.8] sample 5/20: prompt=888 e2e=17.4s TPOT=65.8ms
+  [dual_scored 0.8] sample 6/20: prompt=2017 e2e=18.9s TPOT=67.1ms
+  [dual_scored 0.8] sample 7/20: prompt=4020 e2e=21.7s TPOT=65.4ms
+  [dual_scored 0.8] sample 8/20: prompt=3943 e2e=21.6s TPOT=65.0ms
+  [dual_scored 0.8] sample 9/20: prompt=1417 e2e=17.6s TPOT=64.8ms
+  [dual_scored 0.8] sample 10/20: prompt=3950 e2e=21.5s TPOT=65.3ms
+  [dual_scored 0.8] sample 11/20: prompt=1423 e2e=18.1s TPOT=66.7ms
+  [dual_scored 0.8] sample 12/20: prompt=4017 e2e=22.2s TPOT=66.8ms
+  [dual_scored 0.8] sample 13/20: prompt=4019 e2e=22.0s TPOT=66.0ms
+  [dual_scored 0.8] sample 14/20: prompt=3843 e2e=22.1s TPOT=67.6ms
+  [dual_scored 0.8] sample 15/20: prompt=1418 e2e=18.0s TPOT=66.4ms
+  [dual_scored 0.8] sample 16/20: prompt=3840 e2e=21.1s TPOT=65.1ms
+  [dual_scored 0.8] sample 17/20: prompt=3855 e2e=21.3s TPOT=64.7ms
+  [dual_scored 0.8] sample 18/20: prompt=3850 e2e=21.2s TPOT=64.7ms
+  [dual_scored 0.8] sample 19/20: prompt=1427 e2e=17.7s TPOT=64.9ms
+  [dual_scored 0.8] sample 20/20: prompt=3843 e2e=21.7s TPOT=66.2ms
+    dual_scored ratio=0.8  KV=  116.7 MiB (28.5% of full)  e2e=20.122s  TTFT= 3.355s  TPOT=  65.7ms (last   65.8ms)  resident +  1878 MiB  decode peak=  18616 MiB (+  1891 over weights)
+== compress_evict ratio=0.9: 1 warmup + 20 samples
+  [compress_evict 0.9] sample 1/20: prompt=3959 e2e=23.5s TPOT=69.8ms
+  [compress_evict 0.9] sample 2/20: prompt=887 e2e=19.0s TPOT=71.0ms
+  [compress_evict 0.9] sample 3/20: prompt=4014 e2e=23.7s TPOT=70.8ms
+  [compress_evict 0.9] sample 4/20: prompt=887 e2e=18.7s TPOT=69.8ms
+  [compress_evict 0.9] sample 5/20: prompt=888 e2e=18.8s TPOT=70.5ms
+  [compress_evict 0.9] sample 6/20: prompt=2017 e2e=20.5s TPOT=71.3ms
+  [compress_evict 0.9] sample 7/20: prompt=4020 e2e=23.9s TPOT=71.3ms
+  [compress_evict 0.9] sample 8/20: prompt=3943 e2e=23.4s TPOT=69.3ms
+  [compress_evict 0.9] sample 9/20: prompt=1417 e2e=19.5s TPOT=70.5ms
+  [compress_evict 0.9] sample 10/20: prompt=3950 e2e=23.5s TPOT=70.5ms
+  [compress_evict 0.9] sample 11/20: prompt=1423 e2e=19.5s TPOT=70.3ms
+  [compress_evict 0.9] sample 12/20: prompt=4017 e2e=23.7s TPOT=69.8ms
+  [compress_evict 0.9] sample 13/20: prompt=4019 e2e=23.6s TPOT=69.7ms
+  [compress_evict 0.9] sample 14/20: prompt=3843 e2e=23.6s TPOT=70.9ms
+  [compress_evict 0.9] sample 15/20: prompt=1418 e2e=19.5s TPOT=70.5ms
+  [compress_evict 0.9] sample 16/20: prompt=3840 e2e=23.3s TPOT=70.9ms
+  [compress_evict 0.9] sample 17/20: prompt=3855 e2e=23.6s TPOT=70.9ms
+  [compress_evict 0.9] sample 18/20: prompt=3850 e2e=23.3s TPOT=70.3ms
+  [compress_evict 0.9] sample 19/20: prompt=1427 e2e=19.2s TPOT=69.5ms
+  [compress_evict 0.9] sample 20/20: prompt=3843 e2e=23.3s TPOT=69.7ms
+ compress_evict ratio=0.9  KV=   76.2 MiB (19.5% of full)  e2e=21.845s  TTFT= 3.899s  TPOT=  70.4ms (last   70.4ms)  resident +  1826 MiB  decode peak=  18553 MiB (+  1829 over weights)
+== compress_evict ratio=0.8: 1 warmup + 20 samples
+  [compress_evict 0.8] sample 1/20: prompt=3959 e2e=24.3s TPOT=69.3ms
+  [compress_evict 0.8] sample 2/20: prompt=887 e2e=19.0s TPOT=70.1ms
+  [compress_evict 0.8] sample 3/20: prompt=4014 e2e=24.7s TPOT=71.1ms
+  [compress_evict 0.8] sample 4/20: prompt=887 e2e=19.1s TPOT=70.2ms
+  [compress_evict 0.8] sample 5/20: prompt=888 e2e=18.8s TPOT=69.1ms
+  [compress_evict 0.8] sample 6/20: prompt=2017 e2e=20.7s TPOT=70.3ms
+  [compress_evict 0.8] sample 7/20: prompt=4020 e2e=24.8s TPOT=71.6ms
+  [compress_evict 0.8] sample 8/20: prompt=3943 e2e=24.3s TPOT=69.4ms
+  [compress_evict 0.8] sample 9/20: prompt=1417 e2e=19.8s TPOT=70.3ms
+  [compress_evict 0.8] sample 10/20: prompt=3950 e2e=24.6s TPOT=71.4ms
+  [compress_evict 0.8] sample 11/20: prompt=1423 e2e=20.4s TPOT=72.8ms
+  [compress_evict 0.8] sample 12/20: prompt=4017 e2e=24.9s TPOT=71.2ms
+  [compress_evict 0.8] sample 13/20: prompt=4019 e2e=24.4s TPOT=69.3ms
+  [compress_evict 0.8] sample 14/20: prompt=3843 e2e=24.0s TPOT=69.2ms
+  [compress_evict 0.8] sample 15/20: prompt=1418 e2e=19.9s TPOT=70.8ms
+  [compress_evict 0.8] sample 16/20: prompt=3840 e2e=23.7s TPOT=69.2ms
+  [compress_evict 0.8] sample 17/20: prompt=3855 e2e=24.4s TPOT=70.9ms
+  [compress_evict 0.8] sample 18/20: prompt=3850 e2e=24.3s TPOT=71.0ms
+  [compress_evict 0.8] sample 19/20: prompt=1427 e2e=19.7s TPOT=70.0ms
+  [compress_evict 0.8] sample 20/20: prompt=3843 e2e=24.5s TPOT=71.2ms
+ compress_evict ratio=0.8  KV=  116.6 MiB (28.5% of full)  e2e=22.511s  TTFT= 4.550s  TPOT=  70.4ms (last   70.5ms)  resident +  1866 MiB  decode peak=  18594 MiB (+  1869 over weights)
+Wrote /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict0-20261201-025455/samples.csv and /root/11868/vlm-modality-aware-kv-eviction/runs/qwen-profile-long-evict0-20261201-025455/summary.csv

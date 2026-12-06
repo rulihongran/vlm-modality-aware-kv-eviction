@@ -106,6 +106,11 @@ def _sample(
 
     num_generated_tokens = 0
     max_generated_tokens = int(os.environ.get("MAX_GENERATED_TOKENS", "10000"))
+    empty_cache_each_step = os.environ.get("KV_EMPTY_CACHE_EACH_STEP", "0") == "1"
+    # KV_DECODE_EVICT=0: compress once after prefill, then decode on the compressed cache with no further
+    # scoring or eviction (the SnapKV / DAVID protocol); generated tokens are simply appended.
+    decode_evict = os.environ.get("KV_DECODE_EVICT", "1") == "1"
+    decode_unmasked = False  # set after prefill when the batch has no padding
     while self._has_unfinished_sequences(this_peer_finished, synced_gpus, device=input_ids.device):
         # prepare model inputs
         model_inputs = self.prepare_inputs_for_generation(input_ids, **model_kwargs)
@@ -113,17 +118,22 @@ def _sample(
         if kv_cache_criteria is not None:
             model_inputs["kv_attention_mask"] = kv_attention_mask
 
+        prefill_step = is_prefill
         if is_prefill:
             if online_prefill:
                 model_inputs["kv_cache_criteria"] = kv_cache_criteria
                 model_inputs["kv_input_ids"] = input_ids
             # False prevents outer Transformers decorators from capturing every
             # full attention tensor; patched layers reduce them directly instead.
-            outputs = self(**model_inputs, return_dict=True, output_attentions=not online_prefill)
+            # Without a KV method nothing reads the maps; capturing all N x N maps of every layer would OOM
+            # on long prompts.
+            outputs = self(**model_inputs, return_dict=True,
+                           output_attentions=kv_cache_criteria is not None and not online_prefill)
             is_prefill = False
             num_of_token = cur_len
         else:
-            outputs = model_forward(**model_inputs, return_dict=True, output_attentions=True)
+            outputs = model_forward(**model_inputs, return_dict=True,
+                                    output_attentions=kv_cache_criteria is not None and decode_evict)
             num_of_token += 1
         num_generated_tokens += 1
 
@@ -135,7 +145,10 @@ def _sample(
         )
 
         # Errors are not swallowed: silently falling back to the full cache would inflate eviction results.
-        if kv_cache_criteria is not None:
+        if kv_cache_criteria is not None and not prefill_step and not decode_evict:
+            if not decode_unmasked:
+                _append_token_metadata(outputs.past_key_values, num_of_token - 1)
+        elif kv_cache_criteria is not None:
             attentions = outputs.attentions
             if hasattr(kv_cache_criteria, "pop_pending_attentions"):
                 pending_attentions = kv_cache_criteria.pop_pending_attentions()
@@ -148,8 +161,15 @@ def _sample(
                 input_ids,
                 attention_mask=kv_attention_mask,
             )
+            if prefill_step:
+                # A single decode query sees every cached key, so without padding the per-head mask that
+                # compressed caches otherwise rebuild in every layer and step is all-allowed: skip it.
+                decode_unmasked = kv_attention_mask is None or bool(kv_attention_mask.all())
+            if past_key_values is not None:
+                past_key_values.kv_decode_unmasked = decode_unmasked
             model_kwargs["past_key_values"] = past_key_values
-            torch.cuda.empty_cache()
+            if empty_cache_each_step:
+                torch.cuda.empty_cache()
 
         if synced_gpus and this_peer_finished:
             continue
@@ -236,6 +256,17 @@ def _sample(
             )
     else:
         return input_ids
+
+
+def _append_token_metadata(cache, position):
+    """Prefill-only eviction with padding: record the key just appended to every layer at `position`."""
+    if cache is None or not hasattr(cache, "kv_token_pos"):
+        return
+    for idx, pos in enumerate(cache.kv_token_pos):
+        new = torch.full((*pos.shape[:2], 1), position, dtype=pos.dtype, device=pos.device)
+        cache.kv_token_pos[idx] = torch.cat([pos, new], dim=-1)
+        valid = cache.kv_token_valid[idx]
+        cache.kv_token_valid[idx] = torch.cat([valid, torch.ones_like(new, dtype=valid.dtype)], dim=-1)
 
 
 @torch.no_grad()

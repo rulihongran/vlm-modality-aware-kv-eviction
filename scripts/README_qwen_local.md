@@ -65,8 +65,8 @@ CE_SVD=lowrank METHODS=compress_evict RATIOS="0.95 0.5" LIMIT=200 \
 ```
 
 Check `relaxed_overall` and individual responses; a small subset is a screening
-check, not proof of unchanged full-dataset accuracy. Decode still reconstructs
-all image KV every step, so this optimization mainly targets prefill compression.
+check, not proof of unchanged full-dataset accuracy. The SVD choice mainly targets prefill compression. Eager decode now supports factor
+attention directly; `CE_FACTOR_ATTENTION=0` selects reconstruction for a separate comparison.
 
 `setup_qwen_local.sh` applies the README's masking/image-token/frame patches,
 backs up modified dependency files as `*.qwen-original`, and checks CUDA FP16 and imports.
@@ -99,3 +99,140 @@ Validation performed on this instance:
   so lmms-eval propagates failures instead of logging them and exiting successfully.
 
 The full sweep and the other three datasets have not been evaluated here.
+
+## Compress-evict allocator and text-budget ablation
+
+The default no longer calls `torch.cuda.empty_cache()` after each generated token.
+Set `KV_EMPTY_CACHE_EACH_STEP=1` to restore that allocator behavior for A/B testing.
+This switch applies to all eviction methods, and does not change their selection policy.
+
+Compress-evict reserves up to `CE_TEXT_MIN=32` text slots, capped at half the total
+KV budget and the available text count. Visual ranks (including explicit rank requests)
+are reduced to fit the remaining budget. If necessary, the reservation shrinks to fit
+rank-one visuals plus at least one text token; if that is impossible, visuals are dropped.
+`CE_RECENT_FIRST=1` allocates the recent window before sinks, so tiny text budgets
+retain the latest context instead of mostly system-prefix tokens. These are heuristics
+that need a ChartQA accuracy evaluation; they do not guarantee a score improvement.
+`CE_TEXT_MIN=0 CE_RECENT_FIRST=0` restores the old text policy under normal budgets;
+strict budget enforcement still applies to infeasible ranks and tiny budgets.
+
+Run the five arms on the same GPU and dataset: original allocator/text policy,
+allocator change alone, allocator plus text policy, visual selection, and all four changes. Use independent output folders:
+
+```bash
+NUM_SAMPLES=50 OUTPUT_ROOT=runs/ce-ab bash scripts/ab_compress_evict.sh
+MODE=accuracy LIMIT=200 OUTPUT_ROOT=runs/ce-ab-accuracy bash scripts/ab_compress_evict.sh
+```
+
+Profile resets the SVD RNG to `--seed + sample_index` for every configuration,
+records the commit/environment in `config.json`, and records output token hashes in
+`samples.csv`. Compare baseline versus allocator hashes to check unchanged outputs;
+compare latency separately from the text-policy arm, whose outputs may change.
+`peak_reserved_mib` reports allocator reservations alongside `peak_gpu_mib` (allocated
+memory). It is normal for reserved memory to rise when caching is enabled.
+Accuracy runs use the existing lmms-eval seeds and natural stopping; profile forces
+16 output tokens and must not be used as an accuracy score.
+
+## Visual selection and direct factor attention
+
+Defaults on `ce-visual-factor-attention`:
+
+- `CE_VISUAL_KEEP_RATIO=0.5`: select half of the valid visual sequence width per layer,
+  shared across KV heads. A rectangular batch can contain invalid filler positions;
+  these remain masked and still count toward stored memory.
+- `CE_VISUAL_COVERAGE=0.25`: allocate a quarter of selected slots to positions spread
+  uniformly in the original visual-token order. Fill the remaining slots by the mean
+  attention from valid text queries (normalized by the causal query count). This is
+  sequence coverage, not a claim about a known 2D grid or semantic region diversity.
+  Without attention scores, use uniform coverage for all slots.
+- `CE_FACTOR_ATTENTION=1`: patched eager attention consumes the selected visual K/V
+  factors directly. Query heads are grouped by KV head, visual and text logits share
+  one softmax, and the output is computed without reconstructing full visual KV.
+  Keys remain compressed after RoPE. Non-eager backends use reconstruction instead.
+
+When selection is active, automatic ranks use the visual byte budget remaining after
+text reservation, capped at the selected matrix dimensions. Explicit K/V ranks are
+still honored subject to the strict total memory budget. This trades fewer visual
+positions for a stronger approximation on retained positions; tune the keep ratio
+and text reservation on validation data before claiming improved accuracy or speed.
+
+Use `CE_VISUAL_KEEP_RATIO=1 CE_FACTOR_ATTENTION=0` to reproduce the first branch.
+The ablation script forces these settings in its first three arms. It enables
+selection only in `visual_selection`, then also factor attention in `all_four`.
+Set `ABLATION_VISUAL_KEEP_RATIO` to change the selection ratio for both final arms.
+Compare `visual_selection` with `all_four` to isolate the factor implementation;
+floating-point reassociation may cause small numerical differences in FP16/BF16.
+
+Validation performed locally: CPU tensor comparisons against independently
+reconstructed dense attention (GQA, FP32/FP16/BF16, per-head padding and chunk
+causality), and multi-step decode comparisons for tiny Llama, Qwen2, Qwen3-VL and
+Qwen2.5-VL models. Tests assert that factor decode never reconstructs visual KV.
+CUDA latency, peak device memory and ChartQA accuracy require the GPU ablation
+commands above; local CPU tests do not establish those improvements.
+
+### Visual keep-ratio ablation
+
+Run `CE_VISUAL_KEEP_RATIO` in `{1, 0.75, 0.5, 0.25}` on this visual-factor
+branch. The script runs only `compress_evict`, keeps factor attention enabled,
+and inherits all other CE settings unchanged across arms. It defaults to
+ChartQA accuracy at `prune=0.95` (four runs):
+
+```bash
+bash scripts/ablation_ce_visual_keep.sh
+
+# All four prune ratios (16 runs).
+RATIOS="0.5 0.8 0.9 0.95" bash scripts/ablation_ce_visual_keep.sh
+
+# Small accuracy pipeline check.
+LIMIT=2 bash scripts/ablation_ce_visual_keep.sh
+
+# Fixed-length latency / memory profiling, not an accuracy evaluation.
+MODE=profile NUM_SAMPLES=50 GEN_TOKENS=16 bash scripts/ablation_ce_visual_keep.sh
+```
+
+Outputs are separated under
+`runs/ce-visual-keep-<mode>-<timestamp>/keep_<ratio>/`; set `OUTPUT_ROOT` to
+override the common root. Extra command-line arguments pass through to the
+underlying accuracy/profile script. A keep ratio of 1 compresses all visual
+positions, while smaller values select a subset before compression. Automatic
+ranks change with the selection and storage budget, so this compares visual
+position/rank allocation at a common KV budget, not selection at a fixed rank.
+
+## Visualize retained visual KV positions
+
+Generate a real, after-prefill comparison of Dual-Scored and Compress-Evict for
+ChartQA test sample 0 (the first example). Both methods use the same processed
+image, question, prune ratio, and seed:
+
+```bash
+.venv-qwen/bin/python scripts/visualize_retained_kv.py \
+  --sample-index 0 --prune-ratio 0.9 --out runs/retained-kv-chartqa-0
+```
+
+Use `--ckpt /path/to/Qwen3-VL-8B-Instruct` for a local checkpoint. Existing
+`DS_*` and `CE_*` environment settings are honored and saved in the snapshot.
+Only one generation step is needed; the masks are captured immediately after
+prefill eviction, before any decode update. Layer numbers are one-based.
+By default, six layers spanning the model are shown; override with
+`--layers 1 2 6 16 21 36` if these layers exist in the checkpoint.
+
+The output directory contains `source.png`, `snapshot.json` with binary masks
+for each KV head, and `retained_kv_head_mean.{png,pdf,svg}`. A patch's color
+opacity represents the fraction of KV heads that retain it. Gray patches have
+been evicted. Compress-Evict shares its selected visual positions across heads;
+those retained positions are still low-rank approximations, and the figure's
+visual retention percentage is **not** its storage percentage. Per-layer K/V
+ranks are shown for Compress-Evict.
+
+The snapshot can be rerendered on a CPU machine with NumPy, Pillow and Matplotlib,
+without PyTorch, model weights, or dataset access. Choose a single KV head for a
+binary retention view:
+
+```bash
+python scripts/visualize_retained_kv.py --render runs/retained-kv-chartqa-0/snapshot.json
+python scripts/visualize_retained_kv.py --render runs/retained-kv-chartqa-0/snapshot.json --kv-head 0
+```
+
+For a custom image and question, supply `--image /path/to/image.png --question
+"Your question"`. The merged token grid is read from the processor metadata;
+the script rejects unsupported layouts instead of guessing a square grid.

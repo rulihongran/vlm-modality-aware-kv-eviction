@@ -1,6 +1,11 @@
 import torch
 from transformers.cache_utils import DynamicCache
 
+# Layer index meaning "every layer at once": after prefill the per-layer states are stacked into
+# [L, B, Hkv, n] tensors, and `state[ALL_LAYERS]` is the whole stack. Hooks that index states by layer and
+# use negative dims therefore run on one layer or on all layers with the same code.
+ALL_LAYERS = slice(None)
+
 
 class BaseKVCache:
     """Shared eviction loop for all KV cache methods.
@@ -19,12 +24,19 @@ class BaseKVCache:
         recent_window(budget)       size of the always-kept recent window
     Methods with extra per-token state can also override init_layer_state / decode_step /
     _choose_heavy and list that state in `aligned_state` so it is gathered on eviction.
+
+    Decode runs on all layers at once: at batch size 1 the cost is dominated by kernel launches, and the
+    per-layer loop launched every scoring op once per layer. After prefill, when every layer's state has the
+    same shape, the per-layer lists are stacked ([L, B, Hkv, n] tensors, see `stacked`), and decode hooks get
+    `idx = ALL_LAYERS`. Hooks must therefore use negative dims and write states through `_put`. Otherwise
+    (layers of different lengths) decode falls back to the per-layer loop with the same hooks.
     """
 
     supports_online_prefill = True
     head_wise = True
     new_token_score = 0.0
     aligned_state = ("scores", "token_pos", "token_valid")  # per-layer [B, Hkv, n] lists gathered on eviction
+    stacked_extra = ()  # other per-layer tensors stacked with aligned_state (not gathered on eviction)
 
     def __init__(self, layer_num, image_token_id, ratio=0.0, start_size=4, **kwargs):
         self.layer_num = layer_num
@@ -37,6 +49,7 @@ class BaseKVCache:
         self.token_pos = [None] * layer_num  # [B, Hkv, n] original position of each cached token
         self.token_valid = [None] * layer_num  # padding validity, aligned with each KV head
         self.is_visual = None  # [B, N_prompt] bool over original prompt positions
+        self.stacked = False  # True once the per-layer states are stacked tensors (see class docstring)
         self._online_scores = None
         self._online_query_mask = None
 
@@ -51,6 +64,11 @@ class BaseKVCache:
     def recent_window(self, budget):
         return 0
 
+    def retention_counts(self, budget):
+        num_sink = min(self.start_size, max(budget - 1, 0))
+        num_recent = min(max(self.recent_window(budget), 1), budget - num_sink)
+        return num_sink, num_recent
+
     def init_layer_state(self, idx, k, v, reduced):
         """Prefill: build per-token state of a layer from its reduced prefill attention."""
         bsz, num_kv_heads, seq_len, _ = k.shape
@@ -60,9 +78,12 @@ class BaseKVCache:
             self.scores[idx] = self._group_heads(reduced, num_kv_heads).to(k.device)
 
     def decode_step(self, idx, attn):
-        """Decode: update scores after new tokens were appended. attn is None when unavailable."""
+        """Decode: update scores after new tokens were appended. attn is None when unavailable.
+
+        idx is a layer index, or ALL_LAYERS with attn [L, B, Hq, q, n] and states [L, B, Hkv, n].
+        """
         if attn is not None:
-            self.scores[idx] = self.update_scores(self.scores[idx], attn)
+            self._put("scores", idx, self.update_scores(self.scores[idx], attn))
 
     # ---------------------------------------------------------------- online prefill hooks
     # Called from the patched model forward so full N x N attention maps are reduced layer by layer.
@@ -120,9 +141,87 @@ class BaseKVCache:
             self.token_valid[idx] = self._valid_at_positions(attention_mask, self.token_pos[idx])
             self.init_layer_state(idx, k, v, reduced[idx])
             new_cache.append(self._evict(idx, k, v, budget))
+        self._stack_states()
         return self._cache_with_metadata(new_cache)
 
     def _decode(self, past_key_values, budget, num_of_token, attentions, attention_mask=None):
+        if not self.stacked:
+            return self._decode_layerwise(past_key_values, budget, num_of_token, attentions, attention_mask)
+        layers = [(k, v) for k, v in past_key_values]
+        seq_len = layers[0][0].shape[-2]
+        if any(k.shape[-2] != seq_len for k, _ in layers):
+            raise RuntimeError("stacked KV states require every layer to hold the same number of tokens")
+        self._append_new_tokens(seq_len, num_of_token, attention_mask)
+        self.decode_step(ALL_LAYERS, self._stack_attentions(attentions))
+        if seq_len <= budget:
+            return self._cache_with_metadata([list(kv) for kv in layers])
+        keep = self._select(self.scores, budget, self.token_valid, layer_idx=ALL_LAYERS)
+        self._gather_states(ALL_LAYERS, keep)
+        return self._cache_with_metadata([self._gather_kv(k, v, keep[i]) for i, (k, v) in enumerate(layers)])
+
+    # ---------------------------------------------------------------- stacked (all-layer) helpers
+
+    def _put(self, name, idx, value):
+        """Store a state of one layer, or the whole stack when idx is ALL_LAYERS (its shape may change)."""
+        if idx is ALL_LAYERS:
+            setattr(self, name, value)
+        else:
+            getattr(self, name)[idx] = value
+
+    def _can_stack(self):
+        return True
+
+    def _stack_states(self):
+        """After prefill: stack per-layer states into [L, ...] tensors when every layer agrees in shape."""
+        names = tuple(self.aligned_state) + tuple(self.stacked_extra)
+        for name in names:
+            layers = getattr(self, name)
+            if not isinstance(layers, list) or any(t is None for t in layers):
+                return
+            if len({(tuple(t.shape), t.dtype, t.device) for t in layers}) != 1:
+                return
+        if not self._can_stack():
+            return
+        for name in names:
+            setattr(self, name, torch.stack(getattr(self, name)))
+        self.stacked = True
+
+    def _append_new_tokens(self, seq_len, num_of_token, attention_mask, fill_names=()):
+        """Extend the stacked position / validity / score states by the tokens appended since the last call.
+
+        `fill_names` lists further aligned states to extend with zeros.
+        """
+        num_new = seq_len - self.scores.shape[-1]
+        if num_new <= 0:
+            return
+        lead = self.scores.shape[:-1]  # (L, B, Hkv)
+        device = self.scores.device
+        new_pos = torch.arange(num_of_token - num_new, num_of_token, device=device).expand(*lead[1:], -1)
+        new_valid = self._valid_at_positions(attention_mask, new_pos)
+        self.token_pos = torch.cat([self.token_pos, new_pos.expand(*lead, -1)], dim=-1)
+        self.token_valid = torch.cat([self.token_valid, new_valid.expand(*lead, -1)], dim=-1)
+        self.scores = torch.cat([self.scores, self.scores.new_full((*lead, num_new), self.new_token_score)], dim=-1)
+        for name in fill_names:
+            state = getattr(self, name)
+            setattr(self, name, torch.cat([state, state.new_zeros((*state.shape[:-1], num_new))], dim=-1))
+
+    @staticmethod
+    def _stack_attentions(attentions):
+        """Per-layer [B, Hq, q, n] decode attention -> [L, B, Hq, q, n] float32, or None when unavailable."""
+        if attentions is None or isinstance(attentions, dict) or any(a is None for a in attentions):
+            return None
+        return torch.stack(tuple(attentions)).float()
+
+    def _gather_states(self, idx, keep):
+        for name in self.aligned_state:
+            self._put(name, idx, getattr(self, name)[idx].gather(-1, keep))
+
+    @staticmethod
+    def _gather_kv(k, v, keep):
+        gather_idx = keep.unsqueeze(-1).expand(-1, -1, -1, k.shape[-1])
+        return [k.gather(-2, gather_idx), v.gather(-2, gather_idx)]
+
+    def _decode_layerwise(self, past_key_values, budget, num_of_token, attentions, attention_mask=None):
         new_cache = []
         for idx, (k, v) in enumerate(past_key_values):
             bsz, num_kv_heads, seq_len, _ = k.shape
@@ -163,20 +262,21 @@ class BaseKVCache:
         return None if scores is None else scores.to(torch.float32)
 
     @staticmethod
-    def _group_heads(scores, num_kv_heads):
-        """[B, Hq, ...] -> [B, Hkv, ...] by averaging the query heads sharing a KV head (GQA)."""
-        bsz, num_q_heads = scores.shape[:2]
+    def _group_heads(scores, num_kv_heads, dim=1):
+        """Average the query heads sharing a KV head (GQA): Hq -> Hkv along `dim` ([B, Hq, ...] by default)."""
+        dim = dim % scores.ndim
+        num_q_heads = scores.shape[dim]
         if num_q_heads == num_kv_heads:
             return scores
-        return scores.view(bsz, num_kv_heads, num_q_heads // num_kv_heads, *scores.shape[2:]).mean(2)
+        shape = (*scores.shape[:dim], num_kv_heads, num_q_heads // num_kv_heads, *scores.shape[dim + 1:])
+        return scores.view(shape).mean(dim + 1)
 
     def _select(self, scores, budget, valid=None, layer_idx=None):
-        """Indices to keep, [B, Hkv, budget] sorted ascending."""
-        bsz, num_kv_heads, seq_len = scores.shape
+        """Indices to keep, [..., Hkv, budget] sorted ascending (scores [B, Hkv, n] or [L, B, Hkv, n])."""
+        seq_len = scores.shape[-1]
         device = scores.device
         # Reserve a recent slot even when sinks would otherwise consume the budget.
-        num_sink = min(self.start_size, max(budget - 1, 0))
-        num_recent = min(max(self.recent_window(budget), 1), budget - num_sink)
+        num_sink, num_recent = self.retention_counts(budget)
         if valid is None:
             valid = torch.ones_like(scores, dtype=torch.bool)
         sink = valid & (valid.long().cumsum(-1) <= num_sink)
@@ -184,7 +284,7 @@ class BaseKVCache:
         selected = sink | (valid & (recent_rank <= num_recent))
 
         if budget > num_sink + num_recent:
-            ranking = scores if self.head_wise else scores.mean(1, keepdim=True).expand_as(scores)
+            ranking = scores if self.head_wise else scores.mean(-2, keepdim=True).expand_as(scores)
             candidates = valid & ~selected
             remaining = budget - selected.sum(-1, keepdim=True)
             selected = selected | self._choose_heavy(ranking, candidates, remaining, layer_idx)
@@ -193,7 +293,7 @@ class BaseKVCache:
         padding = ~valid
         remaining = budget - selected.sum(-1, keepdim=True)
         selected |= padding & (padding.long().cumsum(-1) <= remaining)
-        indices = torch.arange(seq_len, device=device).expand(bsz, num_kv_heads, -1)
+        indices = torch.arange(seq_len, device=device).expand_as(scores)
         return indices.masked_fill(~selected, seq_len).topk(budget, largest=False, sorted=True).values
 
     def _choose_heavy(self, ranking, candidates, remaining, layer_idx=None):
@@ -212,11 +312,8 @@ class BaseKVCache:
         if k.shape[-2] <= budget:
             return [k, v]
         keep = self._select(self.scores[idx], budget, self.token_valid[idx], layer_idx=idx)
-        for name in self.aligned_state:
-            state = getattr(self, name)
-            state[idx] = state[idx].gather(-1, keep)
-        gather_idx = keep.unsqueeze(-1).expand(-1, -1, -1, k.shape[-1])
-        return [k.gather(-2, gather_idx), v.gather(-2, gather_idx)]
+        self._gather_states(idx, keep)
+        return self._gather_kv(k, v, keep)
 
     def retained_visual_count(self, layer_idx):
         """Number of retained visual tokens per KV head of a layer, [B, Hkv]. Useful for analysis."""

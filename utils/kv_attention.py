@@ -1,6 +1,46 @@
 """Attention masks for per-head caches with gaps in their original positions."""
 
 import torch
+from torch.nn import functional as F
+
+
+def factor_attention_layer(cache, layer_idx):
+    """Opt in only for a low-rank visual layer; ordinary cache paths stay unchanged."""
+    if cache is None or not hasattr(cache, "layers") or layer_idx >= len(cache.layers):
+        return None
+    layer = cache.layers[layer_idx]
+    return layer if getattr(layer, "factor_attention", False) and layer.vis_k is not None else None
+
+
+def factorized_visual_attention(query, text_k, text_v, vis_k, vis_v, attention_mask,
+                                scaling, dropout=0.0, training=False):
+    """Exact reassociation of attention over the stored factors, without materializing visual KV.
+
+    Group query heads by their KV head instead of repeating either the factors or text KV.
+    Visual and text logits share one softmax; weights remain in [visual | text] order for scoring.
+    RoPE is already encoded in the compressed keys, just as in the reconstruction path.
+    """
+    batch, heads, queries, dim = query.shape
+    kv_heads = text_k.shape[1]
+    groups = heads // kv_heads
+    grouped_q = query.reshape(batch, kv_heads, groups * queries, dim)
+    coef_k, basis_k = vis_k
+    coef_v, basis_v = vis_v
+    key_basis = basis_k.reshape(batch, -1, kv_heads, dim).permute(0, 2, 3, 1)
+    value_basis = basis_v.reshape(batch, -1, kv_heads, dim).permute(0, 2, 1, 3)
+    visual_logits = (grouped_q @ key_basis) @ coef_k.transpose(-1, -2).unsqueeze(1)
+    text_logits = grouped_q @ text_k.transpose(-1, -2)
+    logits = torch.cat([visual_logits, text_logits], dim=-1).reshape(batch, heads, queries, -1) * scaling
+    if attention_mask is not None:
+        logits = logits + attention_mask[..., :logits.shape[-1]]
+    weights = F.softmax(logits, dim=-1, dtype=torch.float32).to(query.dtype)
+    weights = F.dropout(weights, p=dropout, training=training)
+    grouped_weights = weights.reshape(batch, kv_heads, groups * queries, -1)
+    num_visual = coef_k.shape[1]
+    output = (grouped_weights[..., :num_visual] @ coef_v.unsqueeze(1)) @ value_basis
+    output = output + grouped_weights[..., num_visual:] @ text_v
+    output = output.reshape(batch, heads, queries, dim).transpose(1, 2).contiguous()
+    return output, weights
 
 
 def compressed_attention_mask(cache, layer_idx, query, cache_position, padding_mask=None, sliding_window=None):

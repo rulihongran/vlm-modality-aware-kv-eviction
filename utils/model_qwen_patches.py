@@ -1,4 +1,4 @@
-from utils.kv_attention import compressed_attention_mask
+from utils.kv_attention import compressed_attention_mask, factor_attention_layer
 
 from typing import Callable, Optional, Union
 
@@ -72,22 +72,33 @@ def qwen3_vl_text_attention_forward(
     cos, sin = position_embeddings
     query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
+    factor_layer = (factor_attention_layer(past_key_values, self.layer_idx)
+                    if self.config._attn_implementation == "eager" else None)
     if past_key_values is not None:
         # sin and cos are specific to RoPE models; cache_position needed for the static cache
         cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
+        cache_kwargs["factor_attention"] = factor_layer is not None
         key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx, cache_kwargs)
 
     padding_mask = kwargs.pop("kv_attention_mask", None)
-    compressed_mask = compressed_attention_mask(
-        past_key_values, self.layer_idx, query_states, cache_position, padding_mask,
-        sliding_window=getattr(self, "sliding_window", None),
-    )
-    if compressed_mask is not None:
-        attention_mask = compressed_mask
+    sliding_window = getattr(self, "sliding_window", None)
+    if (getattr(past_key_values, "kv_decode_unmasked", False) and query_states.shape[-2] == 1
+            and sliding_window is None):
+        # One decode query, no padding: every cached key is visible, whatever its original position.
+        attention_mask = None
+    else:
+        compressed_mask = compressed_attention_mask(
+            past_key_values, self.layer_idx, query_states, cache_position, padding_mask,
+            sliding_window=sliding_window,
+        )
+        if compressed_mask is not None:
+            attention_mask = compressed_mask
 
     attention_interface: Callable = eager_attention_forward_with_dynamic_mask
     if self.config._attn_implementation != "eager":
         attention_interface = ALL_ATTENTION_FUNCTIONS[self.config._attn_implementation]
+    if factor_layer is not None:
+        attention_interface = factor_layer.attention_forward
 
     attn_output, attn_weights = attention_interface(
         self,
@@ -189,6 +200,10 @@ def qwen3_vl_text_model_forward(
         online_prefill = kv_cache_criteria.begin_online_prefill(kv_input_ids, kwargs.get("kv_attention_mask"))
 
     attentions = ()
+    # Keep per-layer maps only when the caller asked for them. Qwen3VLModel drops this tuple anyway (it
+    # returns no attentions; output_attentions=True is served by check_model_inputs' capture hooks), and
+    # holding every [B, H, N, N] map until the last layer costs ~37 GB at N=4k.
+    keep_attentions = bool(kwargs.get("output_attentions", False))
 
     attention_mask = create_causal_mask(
         config=self.config,
@@ -215,7 +230,7 @@ def qwen3_vl_text_model_forward(
         if online_prefill:
             kv_cache_criteria.collect_online_prefill_attention(decoder_layer.self_attn.layer_idx, attention)
             attention = None
-        else:
+        elif keep_attentions:
             attentions = attentions + (attention,)
 
         if deepstack_visual_embeds is not None and layer_idx in range(len(deepstack_visual_embeds)):
